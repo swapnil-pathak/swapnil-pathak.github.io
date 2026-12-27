@@ -23,9 +23,9 @@ const projectsData: Project[] = [
   {
     title: 'IoT Firmware Automated Fuzzing',
     description:
-      'Graduate research at Northeastern University’s Cybersecurity and Privacy Institute building an automated fuzzing pipeline to uncover memory-safety vulnerabilities in embedded IoT firmware images.',
+      'Security research at Northeastern University’s Cybersecurity and Privacy Institute: built an automated AFL fuzzing pipeline and discovered 5 critical vulnerabilities in operating system libraries and embedded IoT firmware.',
     category: 'Research',
-    tags: ['IoT Security', 'Fuzzing', 'Firmware', 'Linux', 'C'],
+    tags: ['AFL Fuzzing', 'IoT Security', 'Firmware', 'Linux', 'C'],
     href: '/work',
     featured: true,
   },
