@@ -127,43 +127,56 @@ export default function Home({
             </Link>
           </div>
           <div className="grid gap-5 md:grid-cols-3">
-            {featuredProjects.map((project) => (
-              <div
-                key={project.title}
-                className="flex flex-col justify-between rounded-xl border border-gray-200 bg-white p-5 transition-colors hover:border-gray-300 dark:border-gray-800 dark:bg-gray-900/60 dark:hover:border-gray-700"
-              >
-                <div className="space-y-2.5">
-                  <span className="text-primary-700 dark:text-primary-400 font-mono text-xs">
-                    {project.category}
-                  </span>
-                  <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
-                    {project.href ? (
-                      <Link
-                        href={project.href}
-                        className="hover:text-primary-600 dark:hover:text-primary-400"
-                      >
-                        {project.title}
-                      </Link>
-                    ) : (
-                      project.title
-                    )}
-                  </h3>
-                  <p className="text-sm leading-relaxed text-gray-600 dark:text-gray-400">
-                    {project.description}
-                  </p>
-                </div>
-                <div className="mt-4 flex flex-wrap gap-1.5 border-t border-gray-100 pt-3 dark:border-gray-800">
-                  {project.tags.slice(0, 3).map((tag) => (
-                    <span
-                      key={tag}
-                      className="rounded-md bg-gray-100 px-2 py-0.5 font-mono text-xs text-gray-700 dark:bg-gray-800 dark:text-gray-300"
-                    >
-                      {tag}
+            {featuredProjects.map((project) => {
+              const cardUrl = project.repo || project.href
+              return (
+                <div
+                  key={project.title}
+                  className="flex flex-col justify-between rounded-xl border border-gray-200 bg-white p-5 transition-colors hover:border-gray-300 dark:border-gray-800 dark:bg-gray-900/60 dark:hover:border-gray-700"
+                >
+                  <div className="space-y-2.5">
+                    <span className="text-primary-700 dark:text-primary-400 font-mono text-xs">
+                      {project.category}
                     </span>
-                  ))}
+                    <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
+                      {cardUrl ? (
+                        <Link
+                          href={cardUrl}
+                          className="hover:text-primary-600 dark:hover:text-primary-400"
+                        >
+                          {project.title}
+                        </Link>
+                      ) : (
+                        project.title
+                      )}
+                    </h3>
+                    <p className="text-sm leading-relaxed text-gray-600 dark:text-gray-400">
+                      {project.description}
+                    </p>
+                  </div>
+                  <div className="mt-4 space-y-3 border-t border-gray-100 pt-3 dark:border-gray-800">
+                    <div className="flex flex-wrap gap-1.5">
+                      {project.tags.slice(0, 3).map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-md bg-gray-100 px-2 py-0.5 font-mono text-xs text-gray-700 dark:bg-gray-800 dark:text-gray-300"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                    {project.repo && (
+                      <Link
+                        href={project.repo}
+                        className="text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center text-xs font-medium"
+                      >
+                        {project.repoLabel || 'GitHub'} &rarr;
+                      </Link>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </section>
       )}

@@ -4,7 +4,9 @@ export interface Project {
   category: 'Research' | 'Security' | 'Systems' | 'Web'
   tags: string[]
   href?: string
+  hrefLabel?: string
   repo?: string
+  repoLabel?: string
   imgSrc?: string
   featured?: boolean
 }
@@ -17,68 +19,90 @@ const projectsData: Project[] = [
     category: 'Research',
     tags: ['AWS', 'Threat Modeling', 'LLMs', 'IaC', 'STRIDE'],
     href: 'https://arxiv.org/abs/2505.11565',
+    hrefLabel: 'Read Paper',
     repo: 'https://huggingface.co/datasets/ACSE-Eval/ACSE-Eval',
+    repoLabel: 'Hugging Face',
     featured: true,
   },
   {
-    title: 'IoT Firmware Automated Fuzzing',
+    title: 'Thread-Safe Custom Malloc Library',
     description:
-      'Security research at Northeastern University’s Cybersecurity and Privacy Institute: built an automated AFL fuzzing pipeline and discovered 5 critical vulnerabilities in operating system libraries and embedded IoT firmware.',
-    category: 'Research',
-    tags: ['AFL Fuzzing', 'IoT Security', 'Firmware', 'Linux', 'C'],
-    href: '/work',
+      'Custom C memory allocator implementing the buddy algorithm with a doubly linked free list, mmap() for allocations above 2048 bytes, sbrk() for smaller blocks, and thread-safe locking.',
+    category: 'Systems',
+    tags: ['C', 'Memory Allocator', 'Buddy Algorithm', 'mmap', 'Systems'],
+    repo: 'https://github.com/swapnil-pathak/Malloc-Library',
     featured: true,
   },
   {
-    title: 'Discovery & Registration Protocol for IoT Devices',
+    title: 'Mini-DMTCP & Docker Container Checkpointing',
     description:
-      'Designed a secure discovery and lightweight certificate-based registration protocol for trustworthy IoT devices, integrating service authorization, malicious device detection, RBAC, and cloud IAM.',
-    category: 'Security',
-    tags: ['IoT Security', 'PKI', 'RBAC', 'Cloud IAM'],
+      'Process checkpoint/restart runtime in C (libckpt.so with SIGUSR2 checkpoint images) alongside DMTCP namespaces and cgroups plugin work for distributed Docker container checkpointing.',
+    category: 'Systems',
+    tags: ['C', 'DMTCP', 'Checkpointing', 'Linux', 'Docker'],
+    href: 'https://github.com/swapnil-pathak/dmtcp',
+    hrefLabel: 'DMTCP Fork',
+    repo: 'https://github.com/swapnil-pathak/mini-DMTCP',
     featured: true,
   },
   {
-    title: 'Docker Container Checkpointing with DMTCP',
+    title: 'IP Spoofing & Packet Header Manipulation',
     description:
-      'Led development of a Linux namespaces and cgroups plugin in DMTCP enabling checkpoint and restart of distributed Docker containers via REST APIs, a custom init signal handler, and DynInst process instrumentation.',
-    category: 'Systems',
-    tags: ['Docker', 'DMTCP', 'Linux Cgroups', 'Namespaces', 'C++'],
-  },
-  {
-    title: 'Penetration Testing & Exploit Development',
-    description:
-      'Hands-on offensive security suite covering EC2 penetration testing, a fuzz-discovered null-byte flooding DoS exploit in C, kernel privilege escalation to root, and service exploitation with Nmap and Metasploit.',
+      'C++ networking and security implementation demonstrating raw IP packet header spoofing mechanics and non-blind session hijacking concepts.',
     category: 'Security',
-    tags: ['Exploit Dev', 'Fuzzing', 'C', 'Metasploit', 'Pentesting'],
-    href: '/blog',
+    tags: ['C++', 'Networking', 'Packet Crafting', 'IP Spoofing'],
+    repo: 'https://github.com/swapnil-pathak/IP-Spoofing',
   },
   {
-    title: 'System & Network Hardening Automation',
+    title: 'Voice Tampering Detection over WSN',
     description:
-      'Hardened Linux hosts with SELinux, xinetd, rsyslog, and AIDE file integrity monitoring; integrated Splunk alerting dashboards, OpenVAS vulnerability scanning, and automated Python/Cron security checks.',
+      'C++ audio forensics project analyzing microphone recordings over wireless sensor networks to detect deletion, obscuration, transformation, and synthesis tampering.',
     category: 'Security',
-    tags: ['SELinux', 'Splunk', 'OpenVAS', 'AIDE', 'Python'],
+    tags: ['C++', 'Audio Forensics', 'WSN', 'Security'],
+    repo: 'https://github.com/swapnil-pathak/voice-tampering-detection',
   },
   {
-    title: 'Enterprise PKI Deployment with EJBCA',
+    title: 'Digital Signature Algorithm (DSA)',
     description:
-      'Deployed an internal Certificate Authority using EJBCA, issuing and managing CA-signed end-entity TLS certificates for Apache web servers.',
+      'From-scratch Python implementation of the Digital Signature Algorithm covering key generation, signing, and verification for applied cryptography study.',
     category: 'Security',
-    tags: ['PKI', 'EJBCA', 'TLS/SSL', 'Apache'],
+    tags: ['Python', 'Cryptography', 'DSA', 'Public-Key'],
+    repo: 'https://github.com/swapnil-pathak/DSA',
   },
   {
-    title: 'Attribute-Based Access Control (ABAC) on x86duino',
+    title: 'Leaky Bucket Rate-Limiting Algorithm',
     description:
-      'Implemented fine-grained Attribute-Based Access Control in Java on x86duino embedded hardware to enforce authorization policies on constrained IoT endpoints.',
+      'Python implementation of the Leaky Bucket traffic-shaping and network congestion-control algorithm.',
     category: 'Systems',
-    tags: ['ABAC', 'Embedded', 'Java', 'Access Control'],
+    tags: ['Python', 'Networking', 'Rate Limiting', 'Algorithms'],
+    repo: 'https://github.com/swapnil-pathak/Leaky-Bucket-Algorithm',
   },
   {
-    title: 'Network Packet Sniffer & Anomaly Detector',
+    title: 'TCP Socket Relay Chat Server',
     description:
-      'Built a raw packet capture and analysis tool in C++ and Python to inspect IP headers and flag anomalous traffic patterns.',
+      'Lightweight Python socket server relaying bidirectional real-time telnet sessions between connected clients.',
     category: 'Systems',
-    tags: ['C++', 'Python', 'Networking', 'Packet Analysis'],
+    tags: ['Python', 'TCP Sockets', 'Networking'],
+    repo: 'https://github.com/swapnil-pathak/chat-server',
+  },
+  {
+    title: 'Cache & RAM Memory Calculators',
+    description:
+      'Low-level C utilities for calculating CPU cache geometry, tag/index/offset bit layouts, and RAM addressing parameters.',
+    category: 'Systems',
+    tags: ['C', 'Computer Architecture', 'CPU Cache', 'Memory'],
+    href: 'https://github.com/swapnil-pathak/ram-calculator',
+    hrefLabel: 'RAM Calculator',
+    repo: 'https://github.com/swapnil-pathak/cache-calculator',
+  },
+  {
+    title: 'linpaws.net — Portfolio, Tutorials & Blog',
+    description:
+      'This personal site built with Next.js App Router, Tailwind CSS v4, and MDX—featuring Markdown-driven work history, structured tutorial tracks, and HackTheBox writeups.',
+    category: 'Web',
+    tags: ['Next.js', 'TypeScript', 'Tailwind CSS', 'MDX'],
+    href: 'https://linpaws.net',
+    hrefLabel: 'Live Site',
+    repo: 'https://github.com/swapnil-pathak/swapnil-pathak.github.io',
   },
 ]
 
