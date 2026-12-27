@@ -64,7 +64,7 @@ export default function Home({
       <section className="flex flex-col-reverse items-start justify-between gap-8 border-b border-gray-200 pb-14 md:flex-row md:items-center dark:border-gray-800">
         <div className="max-w-2xl space-y-5">
           <p className="text-primary-700 dark:text-primary-400 font-mono text-xs font-medium tracking-wider uppercase">
-            Cybersecurity · Systems · Firmware Security
+            Automated Code Security · Static Analysis · Hybrid LLM/DSL Engines
           </p>
           <h1 className="text-4xl font-bold tracking-tight text-gray-900 sm:text-5xl dark:text-gray-100">
             Hi, I&apos;m {siteMetadata.author}.

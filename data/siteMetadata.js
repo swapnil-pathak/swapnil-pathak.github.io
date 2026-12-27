@@ -4,7 +4,7 @@ const siteMetadata = {
   author: 'Swapnil Pathak',
   headerTitle: 'Swapnil Pathak',
   description:
-    'Cybersecurity engineer & researcher — writing about offensive security, IoT firmware analysis, systems internals, and hands-on tutorials.',
+    'Tech Lead, Automated Security Analysis at Amazon Web Services (AWS) — building automated engines that secure code and cloud infrastructure at scale.',
   language: 'en-us',
   theme: 'system', // system, dark or light
   siteUrl: 'https://linpaws.net',
