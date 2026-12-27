@@ -34,20 +34,14 @@ export default function TutorialsPage() {
         <h1 className="text-3xl leading-9 font-bold tracking-tight text-gray-900 sm:text-4xl sm:leading-10 md:text-5xl dark:text-gray-100">
           Tutorials
         </h1>
-        <p className="text-base text-gray-600 dark:text-gray-400">
-          Step-by-step guides and structured learning paths. Add lessons as Markdown files in{' '}
-          <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-xs dark:bg-gray-800">
-            data/tutorials/&lt;series&gt;/
-          </code>
-          .
+        <p className="max-w-2xl text-base text-gray-600 dark:text-gray-400">
+          Hands-on, step-by-step guides and structured security engineering tracks.
         </p>
       </div>
 
       <div className="space-y-8 py-10">
         {tracks.length === 0 ? (
-          <p className="text-gray-500 dark:text-gray-400">
-            No published tutorials yet. Add a lesson in <code>data/tutorials/</code> to get started.
-          </p>
+          <p className="text-gray-500 dark:text-gray-400">No published tutorials yet.</p>
         ) : (
           tracks.map((track) => (
             <section
