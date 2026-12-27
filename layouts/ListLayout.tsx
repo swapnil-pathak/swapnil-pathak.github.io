@@ -135,7 +135,7 @@ export default function ListLayout({
                           {title}
                         </Link>
                       </h3>
-                      <div className="flex flex-wrap">
+                      <div className="mt-2 flex flex-wrap gap-1.5">
                         {tags?.map((tag) => (
                           <Tag key={tag} text={tag} />
                         ))}

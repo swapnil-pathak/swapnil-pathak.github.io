@@ -14,6 +14,7 @@ interface PaginationProps {
   totalPages: number
   currentPage: number
 }
+
 interface ListLayoutProps {
   posts: CoreContent<Blog>[]
   title: string
@@ -21,48 +22,52 @@ interface ListLayoutProps {
   pagination?: PaginationProps
 }
 
+const TOP_TAGS_LIMIT = 8
+
 function Pagination({ totalPages, currentPage }: PaginationProps) {
   const pathname = usePathname()
-  const segments = pathname.split('/')
-  const lastSegment = segments[segments.length - 1]
   const basePath = pathname
-    .replace(/^\//, '') // Remove leading slash
-    .replace(/\/page\/\d+\/?$/, '') // Remove any trailing /page
-    .replace(/\/$/, '') // Remove trailing slash
+    .replace(/^\//, '')
+    .replace(/\/page\/\d+\/?$/, '')
+    .replace(/\/$/, '')
   const prevPage = currentPage - 1 > 0
   const nextPage = currentPage + 1 <= totalPages
 
   return (
-    <div className="space-y-2 pt-6 pb-8 md:space-y-5">
-      <nav className="flex justify-between">
-        {!prevPage && (
-          <button className="cursor-auto disabled:opacity-50" disabled={!prevPage}>
-            Previous
-          </button>
-        )}
-        {prevPage && (
-          <Link
-            href={currentPage - 1 === 1 ? `/${basePath}/` : `/${basePath}/page/${currentPage - 1}`}
-            rel="prev"
-          >
-            Previous
-          </Link>
-        )}
-        <span>
-          {currentPage} of {totalPages}
+    <nav
+      aria-label="Pagination"
+      className="flex items-center justify-between border-t border-gray-200 pt-6 pb-4 text-sm dark:border-gray-800"
+    >
+      {prevPage ? (
+        <Link
+          href={currentPage - 1 === 1 ? `/${basePath}/` : `/${basePath}/page/${currentPage - 1}`}
+          rel="prev"
+          className="inline-flex items-center rounded-lg border border-gray-200 bg-white px-3.5 py-2 font-medium text-gray-700 transition-colors hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900 dark:border-gray-800 dark:bg-gray-900/60 dark:text-gray-300 dark:hover:border-gray-700 dark:hover:text-gray-100"
+        >
+          &larr; Previous
+        </Link>
+      ) : (
+        <span className="inline-flex cursor-not-allowed items-center rounded-lg border border-gray-100 px-3.5 py-2 font-medium text-gray-400 dark:border-gray-800/60 dark:text-gray-600">
+          &larr; Previous
         </span>
-        {!nextPage && (
-          <button className="cursor-auto disabled:opacity-50" disabled={!nextPage}>
-            Next
-          </button>
-        )}
-        {nextPage && (
-          <Link href={`/${basePath}/page/${currentPage + 1}`} rel="next">
-            Next
-          </Link>
-        )}
-      </nav>
-    </div>
+      )}
+      <span className="font-mono text-xs text-gray-500 dark:text-gray-400">
+        Page {currentPage} of {totalPages}
+      </span>
+      {nextPage ? (
+        <Link
+          href={`/${basePath}/page/${currentPage + 1}`}
+          rel="next"
+          className="inline-flex items-center rounded-lg border border-gray-200 bg-white px-3.5 py-2 font-medium text-gray-700 transition-colors hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900 dark:border-gray-800 dark:bg-gray-900/60 dark:text-gray-300 dark:hover:border-gray-700 dark:hover:text-gray-100"
+        >
+          Next &rarr;
+        </Link>
+      ) : (
+        <span className="inline-flex cursor-not-allowed items-center rounded-lg border border-gray-100 px-3.5 py-2 font-medium text-gray-400 dark:border-gray-800/60 dark:text-gray-600">
+          Next &rarr;
+        </span>
+      )}
+    </nav>
   )
 }
 
@@ -74,98 +79,128 @@ export default function ListLayoutWithTags({
 }: ListLayoutProps) {
   const pathname = usePathname()
   const tagCounts = tagData as Record<string, number>
-  const tagKeys = Object.keys(tagCounts)
-  const sortedTags = tagKeys.sort((a, b) => tagCounts[b] - tagCounts[a])
+  const sortedTags = Object.keys(tagCounts).sort((a, b) => tagCounts[b] - tagCounts[a])
+  const topTags = sortedTags.slice(0, TOP_TAGS_LIMIT)
 
+  const isBlogIndex = pathname === '/blog' || pathname.startsWith('/blog/')
+  const activeTagSlug = pathname.startsWith('/tags/')
+    ? decodeURI(pathname.split('/tags/')[1]?.split('/')[0] || '')
+    : ''
+  const heading = isBlogIndex && title === 'All Posts' ? 'Blog' : title
   const displayPosts = initialDisplayPosts.length > 0 ? initialDisplayPosts : posts
 
   return (
-    <>
-      <div>
-        <div className="pt-6 pb-6">
-          <h1 className="text-3xl leading-9 font-extrabold tracking-tight text-gray-900 sm:hidden sm:text-4xl sm:leading-10 md:text-6xl md:leading-14 dark:text-gray-100">
-            {title}
-          </h1>
-        </div>
-        <div className="flex sm:space-x-24">
-          <div className="hidden h-full max-h-screen max-w-[280px] min-w-[280px] flex-wrap overflow-auto rounded-sm bg-gray-50 pt-5 shadow-md sm:flex dark:bg-gray-900/70 dark:shadow-gray-800/40">
-            <div className="px-6 py-4">
-              {pathname.startsWith('/blog') ? (
-                <h3 className="text-primary-500 font-bold uppercase">All Posts</h3>
-              ) : (
-                <Link
-                  href={`/blog`}
-                  className="hover:text-primary-500 dark:hover:text-primary-500 font-bold text-gray-700 uppercase dark:text-gray-300"
-                >
-                  All Posts
-                </Link>
-              )}
-              <ul>
-                {sortedTags.map((t) => {
-                  return (
-                    <li key={t} className="my-3">
-                      {decodeURI(pathname.split('/tags/')[1]) === slug(t) ? (
-                        <h3 className="text-primary-500 inline px-3 py-2 text-sm font-bold uppercase">
-                          {`${t} (${tagCounts[t]})`}
-                        </h3>
-                      ) : (
-                        <Link
-                          href={`/tags/${slug(t)}`}
-                          className="hover:text-primary-500 dark:hover:text-primary-500 px-3 py-2 text-sm font-medium text-gray-500 uppercase dark:text-gray-300"
-                          aria-label={`View posts tagged ${t}`}
-                        >
-                          {`${t} (${tagCounts[t]})`}
-                        </Link>
-                      )}
-                    </li>
-                  )
-                })}
-              </ul>
-            </div>
+    <div className="space-y-8 pt-8 pb-12">
+      {/* Page Header */}
+      <header className="space-y-4 border-b border-gray-200 pb-8 dark:border-gray-800">
+        <div className="flex flex-wrap items-baseline justify-between gap-4">
+          <div className="space-y-2">
+            <h1 className="text-3xl font-bold tracking-tight text-gray-900 sm:text-4xl dark:text-gray-100">
+              {heading}
+            </h1>
+            <p className="text-base text-gray-600 dark:text-gray-400">
+              {isBlogIndex
+                ? 'Security engineering notes, HackTheBox walkthroughs, and CTF writeups.'
+                : `${posts.length} ${posts.length === 1 ? 'post' : 'posts'} filed under #${activeTagSlug || slug(title)}.`}
+            </p>
           </div>
-          <div>
-            <ul>
-              {displayPosts.map((post) => {
-                const { path, date, title, summary, tags } = post
-                return (
-                  <li key={path} className="py-5">
-                    <article className="flex flex-col space-y-2 xl:space-y-0">
-                      <dl>
-                        <dt className="sr-only">Published on</dt>
-                        <dd className="text-base leading-6 font-medium text-gray-500 dark:text-gray-400">
-                          <time dateTime={date} suppressHydrationWarning>
-                            {formatDate(date, siteMetadata.locale)}
-                          </time>
-                        </dd>
-                      </dl>
-                      <div className="space-y-3">
-                        <div>
-                          <h2 className="text-2xl leading-8 font-bold tracking-tight">
-                            <Link href={`/${path}`} className="text-gray-900 dark:text-gray-100">
-                              {title}
-                            </Link>
-                          </h2>
-                          <div className="flex flex-wrap">
-                            {tags?.map((tag) => (
-                              <Tag key={tag} text={tag} />
-                            ))}
-                          </div>
-                        </div>
-                        <div className="prose max-w-none text-gray-500 dark:text-gray-400">
-                          {summary}
-                        </div>
-                      </div>
-                    </article>
-                  </li>
-                )
-              })}
-            </ul>
-            {pagination && pagination.totalPages > 1 && (
-              <Pagination currentPage={pagination.currentPage} totalPages={pagination.totalPages} />
-            )}
-          </div>
+          <Link
+            href="/tags"
+            className="text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 text-sm font-medium"
+          >
+            All tags ({sortedTags.length}) &rarr;
+          </Link>
         </div>
-      </div>
-    </>
+
+        {/* Compact Topic Filter Strip */}
+        <nav aria-label="Filter by topic" className="flex flex-wrap items-center gap-2 pt-1">
+          <Link
+            href="/blog"
+            className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+              isBlogIndex
+                ? 'bg-primary-600 dark:bg-primary-500 text-white dark:text-gray-950'
+                : 'border border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:text-gray-900 dark:border-gray-800 dark:bg-gray-900/60 dark:text-gray-400 dark:hover:border-gray-700 dark:hover:text-gray-100'
+            }`}
+          >
+            All posts
+          </Link>
+          {topTags.map((t) => {
+            const tagSlug = slug(t)
+            const isActive = activeTagSlug === tagSlug
+            return (
+              <Link
+                key={t}
+                href={`/tags/${tagSlug}`}
+                aria-label={`View posts tagged ${t}`}
+                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 font-mono text-xs transition-colors ${
+                  isActive
+                    ? 'bg-primary-600 dark:bg-primary-500 text-white dark:text-gray-950'
+                    : 'border border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:text-gray-900 dark:border-gray-800 dark:bg-gray-900/60 dark:text-gray-400 dark:hover:border-gray-700 dark:hover:text-gray-100'
+                }`}
+              >
+                <span>{t}</span>
+                <span className={isActive ? 'opacity-75' : 'text-gray-400 dark:text-gray-500'}>
+                  {tagCounts[t]}
+                </span>
+              </Link>
+            )
+          })}
+        </nav>
+      </header>
+
+      {/* Spacious Editorial Post List */}
+      <ul className="divide-y divide-gray-200 dark:divide-gray-800">
+        {displayPosts.length === 0 && (
+          <li className="py-10 text-sm text-gray-500 dark:text-gray-400">No posts found.</li>
+        )}
+        {displayPosts.map((post) => {
+          const { path, date, title: postTitle, summary, tags, readingTime } = post
+          return (
+            <li key={path} className="py-8 first:pt-2">
+              <article className="max-w-3xl space-y-3">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-xs text-gray-500 dark:text-gray-400">
+                  <time dateTime={date} suppressHydrationWarning>
+                    {formatDate(date, siteMetadata.locale)}
+                  </time>
+                  {readingTime?.text && (
+                    <>
+                      <span aria-hidden="true">&middot;</span>
+                      <span>{readingTime.text}</span>
+                    </>
+                  )}
+                </div>
+
+                <h2 className="text-xl leading-snug font-bold tracking-tight sm:text-2xl">
+                  <Link
+                    href={`/${path}`}
+                    className="hover:text-primary-600 dark:hover:text-primary-400 text-gray-900 transition-colors dark:text-gray-100"
+                  >
+                    {postTitle}
+                  </Link>
+                </h2>
+
+                {summary && (
+                  <p className="line-clamp-2 text-sm leading-relaxed text-gray-600 sm:text-base dark:text-gray-400">
+                    {summary}
+                  </p>
+                )}
+
+                {tags && tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {tags.map((tag) => (
+                      <Tag key={tag} text={tag} />
+                    ))}
+                  </div>
+                )}
+              </article>
+            </li>
+          )
+        })}
+      </ul>
+
+      {pagination && pagination.totalPages > 1 && (
+        <Pagination currentPage={pagination.currentPage} totalPages={pagination.totalPages} />
+      )}
+    </div>
   )
 }

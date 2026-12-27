@@ -63,9 +63,6 @@ export default function Home({
       {/* Hero / Portfolio Introduction */}
       <section className="flex flex-col-reverse items-start justify-between gap-8 border-b border-gray-200 pb-14 md:flex-row md:items-center dark:border-gray-800">
         <div className="max-w-2xl space-y-5">
-          <p className="text-primary-700 dark:text-primary-400 font-mono text-xs font-medium tracking-wider uppercase">
-            Automated Code Security · Static Analysis · Hybrid LLM/DSL Engines
-          </p>
           <h1 className="text-4xl font-bold tracking-tight text-gray-900 sm:text-5xl dark:text-gray-100">
             Hi, I&apos;m {siteMetadata.author}.
           </h1>
@@ -276,14 +273,14 @@ export default function Home({
                           {title}
                         </Link>
                       </h3>
-                      <div className="mt-1 flex flex-wrap">
+                      <div className="mt-2 flex flex-wrap gap-1.5">
                         {tags.map((tag) => (
                           <Tag key={tag} text={tag} />
                         ))}
                       </div>
                     </div>
                     {summary && (
-                      <p className="text-sm leading-relaxed text-gray-600 dark:text-gray-400">
+                      <p className="line-clamp-2 text-sm leading-relaxed text-gray-600 dark:text-gray-400">
                         {summary}
                       </p>
                     )}
