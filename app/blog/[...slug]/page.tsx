@@ -74,7 +74,9 @@ export async function generateMetadata(props: {
 }
 
 export const generateStaticParams = async () => {
-  return allBlogs.map((p) => ({ slug: p.slug.split('/').map((name) => decodeURI(name)) }))
+  const isProduction = process.env.NODE_ENV === 'production'
+  const posts = isProduction ? allBlogs.filter((p) => !p.draft) : allBlogs
+  return posts.map((p) => ({ slug: p.slug.split('/').map((name) => decodeURI(name)) }))
 }
 
 export default async function Page(props: { params: Promise<{ slug: string[] }> }) {

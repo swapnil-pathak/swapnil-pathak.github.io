@@ -1,0 +1,97 @@
+---
+title: 'When Prompt Injection Meets Cloud Identity: Auditing Agent IAM & MCP OAuth Boundaries'
+date: '2026-12-27'
+tags: ['ai-security', 'aws-iam', 'mcp', 'oauth', 'threat-modeling']
+draft: true
+summary: 'System prompts do not bound blast radius—cloud IAM roles and OAuth 2.1 delegation boundaries do. A practical look at the two identity surfaces that break production AI agents and how to audit them deterministically.'
+---
+
+> **Draft note:** Review and verify links before flipping `draft: false`.
+
+When teams ship their first production AI agent backed by cloud infrastructure and MCP servers, most security reviews concentrate on the model layer: system prompt hardening, input classifiers, or prompt-injection filters.
+
+Those controls are useful defense-in-depth, but they fail as a security boundary. Prompt injection is a probabilistic problem; **identity and access control are deterministic boundaries**. If an agent ingests untrusted data (a CloudWatch log line, a customer support ticket, a GitHub issue, or an external web page) and holds a broad AWS IAM role or an unattenuated OAuth token, the model's refusal rate does not determine your worst-case incident. **Your identity configuration does.**
+
+Across real-world cloud and MCP agent architectures, two identity surfaces account for the majority of high-impact failures:
+
+1. **The Cloud Execution Boundary (AWS IAM & Kubernetes RBAC)** — what an agent's runtime credentials can actually read, mutate, or escalate if steered by untrusted input.
+2. **The Protocol Delegation Boundary (MCP OAuth 2.1 & Token Exchange)** — how user identity is authenticated, audience-bound, and delegated across HTTP MCP servers and downstream APIs.
+
+---
+
+## Surface 1: The Lethal Trifecta Meets AWS IAM
+
+An agent becomes a high-severity exfiltration or escalation engine whenever three properties coexist on the same identity:
+
+1. **Untrusted input ingestion** (logs, emails, web fetches, RAG documents, support tickets)
+2. **Sensitive cloud read or privilege-escalation permissions** (`secretsmanager:GetSecretValue`, `s3:*`, `iam:PassRole`, `sts:AssumeRole`)
+3. **An external egress or state-mutation channel** (Slack webhooks, `ses:SendEmail`, public S3 writes, or `ec2:TerminateInstances`)
+
+```mermaid
+flowchart LR
+  untrusted["Untrusted Input (Logs, Tickets, URLs)"]
+  tool["Agent Tool (MCP / Bedrock)"]
+  role["Over-Scoped AWS IAM Role"]
+  privesc["PrivEsc: iam:PassRole / sts:AssumeRole"]
+  secrets["Sensitive Read: SecretsManager / S3"]
+  egress["Exfiltration: Slack / Email / Public S3"]
+
+  untrusted -->|indirect prompt injection| tool
+  tool -->|executes under| role
+  role -->|escalates| privesc
+  role -->|reads| secrets
+  secrets -->|Lethal Trifecta| egress
+```
+
+Notice what makes this dangerous in practice:
+
+- **Privilege drift between tool intent and IAM policy**: Teams declare a read-only diagnostic tool (`readOnlyHint: true`) while attaching a shared service role with `s3:*` or `dynamodb:DeleteTable`.
+- **Missing hard ceilings**: Agent roles routinely ship without an AWS IAM `PermissionsBoundary` or AWS Organizations SCP cap, and EKS-hosted agents frequently inherit overly broad `ClusterRole` bindings (`secrets`, `pods/exec`).
+- **Trust policy blind spots**: Even a well-scoped role can be hijacked if its `AssumeRolePolicyDocument` permits cross-account `:root` without `sts:ExternalId` or an OIDC `AssumeRoleWithWebIdentity` trust without a scoped `:sub` condition.
+
+### Breaking the Blast Radius Deterministically
+
+Instead of hoping the LLM ignores adversarial instructions, enforce three deterministic invariants in CI before deployment:
+
+1. **Correlate tools to effective IAM permissions**: Subtract explicit `Deny` statements, intersect with `PermissionsBoundary` and SCPs, and flag any privilege-escalation or destructive action not justified by a declared tool contract.
+2. **Add an explicit agent guardrail `Deny` statement**: Explicitly deny `iam:*`, `organizations:*`, `sts:AssumeRole`, `kms:ScheduleKeyDeletion`, and `cloudtrail:StopLogging` on every autonomous agent role.
+3. **Gate PRs on blast-radius diffs**: Treat an IAM change that adds a new Lethal Trifecta path or privilege-escalation primitive the same way you treat a failing security test.
+
+---
+
+## Surface 2: MCP OAuth 2.1 & Confused-Deputy Delegation
+
+For remote Streamable HTTP MCP servers, the second identity failure mode happens *before* the tool even touches AWS: broken OAuth 2.1 authorization and token delegation.
+
+Four concrete classes of bugs show up repeatedly in HTTP MCP deployments:
+
+1. **Token Passthrough (explicitly `MUST NOT` in the MCP Authorization Spec)**: The MCP server accepts a client's Bearer token and forwards that *same* token straight to a downstream API without verifying `aud` (RFC 8707). Any downstream service trusting that issuer becomes reachable via confused-deputy replay.
+2. **Broken RFC 8693 Delegation**: Even when teams stop forwarding tokens verbatim, downstream tokens often omit **scope attenuation** (requesting broader scopes than the upstream token held) or omit the `act` (actor) claim needed to audit which agent acted on whose behalf.
+3. **Confused-Deputy Proxy & DCR Exposure**: Dynamic Client Registration (`RFC 7591`) combined with wildcard `redirect_uris` or skipped per-client consent lets a malicious client piggyback on a user's existing IdP session.
+4. **Transport & Multi-Tenant Session Bugs**: Missing `Origin` header validation leaves localhost/internal MCP servers exposed to browser DNS rebinding, and `Mcp-Session-Id` headers that are not bound to the authenticated user's `(iss, sub)` claim enable cross-tenant session hijacking.
+
+```mermaid
+flowchart LR
+  client["MCP Client (PKCE S256 + RFC 8707 resource)"]
+  mcp["HTTP MCP Server (Validates Origin, JWKS, aud, sub-bound Session)"]
+  as["Authorization Server (RFC 8693 Token Exchange)"]
+  api["Downstream API (Distinct aud, Attenuated Scopes, act Claim)"]
+
+  client -->|Bearer JWT aud=mcp| mcp
+  mcp -->|Exchange + Attenuate| as
+  as -->|Scoped JWT aud=api, act=mcp| mcp
+  mcp -->|Least-Privilege Call| api
+```
+
+---
+
+## Turning Identity Reviews into Repeatable CI Checks
+
+Manual architecture reviews catch these issues once; automated conformance checks keep them from creeping back on every pull request.
+
+To make both checks repeatable offline and in CI without adding LLM cost or external SaaS dependencies, I built two lightweight open-source CLIs *(links to be added upon public release)*:
+
+- **`agent-iam-audit`**: Correlates MCP/Bedrock/OpenAI tool manifests against AWS IAM JSON, CloudFormation/CDK, Terraform plans, SCPs, and Kubernetes RBAC to map Lethal Trifecta & privilege-escalation paths, render Mermaid blast-radius graphs, emit SARIF 2.1.0, and synthesize tightened least-privilege IAM policy diffs.
+- **`mcp-oauth-audit`**: Audits MCP OAuth 2.1 configs (including FastMCP, AWS Bedrock AgentCore Gateway, Keycloak, and Auth0 exports), JWT / RFC 8693 token-exchange pairs, JWKS keysets, and live Streamable HTTP endpoints for RFC 9728 discovery, audience binding, `Origin` validation, and multi-tenant session isolation.
+
+Prompt injection defenses will keep evolving, and they matter. But if you want to sleep well running autonomous agents in production, start by making the identity boundary airtight.
