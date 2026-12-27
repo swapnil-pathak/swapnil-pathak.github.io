@@ -1,0 +1,122 @@
+---
+title: 'mTLS and Workload Identity'
+series: Cloud App Security
+seriesSlug: cloud-app-security
+chapter: Software identity
+order: 8
+level: Advanced
+summary: 'Give services their own identity with mutual TLS.'
+date: '2027-02-22'
+tier: free
+tags:
+  - mtls
+  - workload-identity
+  - pki
+  - certificates
+  - zero-trust
+draft: true
+---
+
+## Background: how we got here
+
+**What came before:** API keys and HMAC rely on shared secrets and, earlier, on trusting the network.
+
+**Why it wasn't enough:**
+
+- A copied secret works from anywhere.
+- A breached server-side store lets an attacker impersonate clients.
+- Network location proves very little.
+
+**What this adds:** **mutual TLS**: each side holds its own private key and presents a certificate. Workload identity systems issue and rotate them automatically.
+
+**What it leaves open:** it identifies a service but doesn't say which cloud resources it may use, and running a certificate authority takes work.
+
+```mermaid
+flowchart TD
+    N0["API keys and HMAC"] --> N1["mTLS"] --> N2["Cloud IAM"]
+    style N1 stroke-width:4px
+```
+
+## The basics
+
+```mermaid
+sequenceDiagram
+    participant C as Client service
+    participant S as Server
+    S->>C: Server certificate
+    C->>S: Client certificate + proof of private key
+    S->>S: Verify CA chain, then authorize the identity
+```
+
+## Developer: build it
+```bash
+# Lab CA, server and client certificates
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout ca.key -out ca.crt -subj "/CN=Lab CA"
+issue() {
+  openssl req -newkey rsa:2048 -nodes -keyout $1.key -out $1.csr -subj "/CN=$2"
+  printf "subjectAltName=DNS:$2\nextendedKeyUsage=$3" > $1.ext
+  openssl x509 -req -in $1.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 7 -extfile $1.ext -out $1.crt
+}
+issue server localhost serverAuth
+issue client orders-service clientAuth
+```
+
+`mtls.mjs`:
+
+```js
+import https from 'node:https';
+import fs from 'node:fs';
+
+const read = (f) => fs.readFileSync(f);
+https.createServer({
+  key: read('server.key'), cert: read('server.crt'), ca: read('ca.crt'),
+  requestCert: true, rejectUnauthorized: true, minVersion: 'TLSv1.2',
+}, (req, res) => {
+  const name = req.socket.getPeerCertificate().subject.CN;
+  if (name !== 'orders-service') return res.writeHead(403).end(); // authorize too
+  res.end(`hello ${name}\n`);
+}).listen(4443, '127.0.0.1');
+```
+
+```bash
+node mtls.mjs &
+curl --cacert ca.crt --cert client.crt --key client.key https://localhost:4443
+curl --cacert ca.crt https://localhost:4443   # fails: no client certificate
+```
+
+**Cloud:** prefer IAM roles for AWS workloads; IAM Roles Anywhere lets outside workloads use X.509 certificates to get temporary credentials. AWS Private CA is a paid service, so this lab uses OpenSSL.
+
+## Security: break it
+
+### Exploit it: verification turned off (local)
+In a copy of `mtls.mjs`, make one change that is common when "fixing" certificate errors:
+
+```text
+rejectUnauthorized: true   ->   rejectUnauthorized: false
+```
+
+Restart it, then forge a certificate that only *claims* to be the orders service:
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout evil.key -out evil.crt -subj "/CN=orders-service"
+curl --cacert ca.crt --cert evil.crt --key evil.key https://localhost:4443
+```
+
+It prints `hello orders-service`.
+
+**Mitigate:** restore `rejectUnauthorized: true` (or check `req.socket.authorized` before reading any name). The same request now fails in the handshake.
+
+| Test | Expected |
+|---|---|
+| No certificate, self-signed, or expired | Handshake fails |
+| Valid certificate for another service | 403 |
+| Bypass the proxy and spoof a client-cert header | Rejected; backend only trusts the proxy |
+| Stolen private key | Short lifetime and revocation limit damage |
+
+**Tools:** `openssl s_client`, testssl.sh, Wireshark.
+
+**Checklist:** protect the CA key; rotate automatically; check identity, not just "signed by our CA"; never disable verification. For OAuth, RFC 8705 binds tokens to the client certificate.
+
+---
+
+**Next:** [Part 9: AWS IAM](/tutorials/cloud-app-security/09-aws-iam)

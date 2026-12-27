@@ -1,0 +1,119 @@
+---
+title: 'LDAP and Kerberos'
+series: Cloud App Security
+seriesSlug: cloud-app-security
+chapter: Enterprise identity
+order: 1
+level: Intermediate
+summary: 'Why directories and tickets replaced per-app passwords, and how LDAP injection works.'
+date: '2027-01-04'
+tier: free
+tags:
+  - authentication
+  - ldap
+  - kerberos
+  - active-directory
+  - ldap-injection
+draft: true
+---
+
+## Background: how we got here
+
+**What came before:** every application kept its own user table and passwords.
+
+**Why it wasn't enough:**
+
+- Ten apps meant ten passwords, which people reused.
+- Removing a leaver meant finding every account.
+- **LDAP** centralized accounts, but each app still collects the password and *binds* to the directory, so one compromised app exposes it.
+
+**What this adds:** **Kerberos**, used by Active Directory, issues time-limited tickets, so services never see the password.
+
+**What it leaves open:** clients and services must reach a key distribution center and share a trust setup. That fits a corporate network, not SaaS on the internet.
+
+```mermaid
+flowchart TD
+    N0["Passwords in every app"] --> N1["LDAP and Kerberos"] --> N2["SAML"]
+    style N1 stroke-width:4px
+```
+
+## The basics
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant K as KDC
+    participant S as Service
+    U->>K: Authenticate
+    K->>U: Ticket-granting ticket (TGT)
+    U->>K: TGT, request service ticket
+    K->>U: Service ticket
+    U->>S: Service ticket (no password)
+```
+
+## Developer: build it
+### LDAP login
+```bash
+docker run --rm -p 127.0.0.1:10389:10389 ghcr.io/rroemhild/docker-test-openldap:master
+npm install ldapts
+```
+
+`ldap.mjs` (test user `fry`, password `fry`):
+
+```js
+import { Client, EqualityFilter } from 'ldapts';
+
+const [user, password] = process.argv.slice(2);
+if (!user || !password) throw new Error('username and password required'); // blocks empty binds
+const client = new Client({ url: 'ldap://127.0.0.1:10389' }); // lab only: use ldaps://
+try {
+  await client.bind('cn=admin,dc=planetexpress,dc=com', 'GoodNewsEveryone'); // public test credential
+  const { searchEntries } = await client.search('ou=people,dc=planetexpress,dc=com', {
+    scope: 'sub', filter: new EqualityFilter({ attribute: 'uid', value: user }),
+  });
+  if (searchEntries.length !== 1) throw new Error('login failed');
+  await client.bind(searchEntries[0].dn, password);
+  console.log('signed in');
+} finally {
+  await client.unbind();
+}
+```
+
+### Kerberos realm
+```bash
+docker run -it --rm ubuntu:24.04 bash
+# inside the container
+apt update && DEBIAN_FRONTEND=noninteractive apt install -y krb5-kdc krb5-admin-server krb5-user
+cat > /etc/krb5.conf <<K
+[libdefaults]
+ default_realm = LAB.LOCAL
+[realms]
+ LAB.LOCAL = {
+  kdc = localhost
+ }
+K
+kdb5_util create -s -r LAB.LOCAL -P 'lab-master-pass'
+kadmin.local -q "addprinc -pw alicepass alice"
+kadmin.local -q "addprinc -randkey HTTP/web.lab.local"
+krb5kdc
+echo alicepass | kinit alice && kvno HTTP/web.lab.local && klist
+```
+
+## Security: break it
+**LDAP injection:** replace the filter with the string `` `(uid=${user})` ``. Now `node ldap.mjs 'fr*' fry` signs in without knowing the full username, because `*` acts as a wildcard. Restore the filter object and confirm the same command fails.
+
+| Attack | Idea | Defense |
+|---|---|---|
+| Anonymous or empty-password bind | "Success" without proof | Reject empty values, disable anonymous bind |
+| Cleartext LDAP | Sniff the password | LDAPS or StartTLS |
+| Kerberoasting | Crack a service ticket offline | Long random or managed service passwords, AES |
+| AS-REP roasting | Accounts without pre-authentication | Require pre-authentication |
+| Golden ticket | Forge tickets with the `krbtgt` key | Protect domain controllers, rotate `krbtgt` |
+
+**Tools (own AD lab only):** ldapsearch, Impacket, BloodHound, hashcat, Wireshark.
+
+**Checklist:** tiered admin accounts; least-privilege bind account; monitor unusual ticket requests (Windows event 4769).
+
+---
+
+**Next:** [Part 2: SAML](/tutorials/cloud-app-security/02-saml)

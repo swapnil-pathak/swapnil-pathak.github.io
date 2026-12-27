@@ -1,0 +1,226 @@
+---
+title: 'Passkeys and WebAuthn'
+series: Cloud App Security
+seriesSlug: cloud-app-security
+chapter: Protecting the login
+order: 6
+level: Intermediate
+summary: 'Implement passkeys and attack the enrollment path around them.'
+date: '2027-02-08'
+tier: free
+tags:
+  - authentication
+  - passkeys
+  - webauthn
+  - phishing-resistance
+  - mfa
+draft: true
+---
+
+## Background: how we got here
+
+**What came before:** federation reduced the number of passwords, and the BFF protected tokens after login.
+
+**Why it wasn't enough:**
+
+- The login page itself can still be imitated.
+- SMS and TOTP codes can be relayed in real time, and users approve push prompts they didn't start.
+- Security keys are strong but are extra hardware.
+
+**What this adds:** **passkeys**: a key pair bound to your site, so there is no shared secret to type into a fake page. They can be synced or device-bound.
+
+**What it leaves open:** they authenticate *people*. Scripts and services have nobody to touch a sensor.
+
+```mermaid
+flowchart TD
+    N0["Passwords and codes"] --> N1["Passkeys"] --> N2["API keys"]
+    style N1 stroke-width:4px
+```
+
+## The basics
+
+```mermaid
+sequenceDiagram
+    participant A as Authenticator
+    participant B as Browser
+    participant S as Server
+    S->>B: Random challenge + RP ID
+    B->>A: Request, with the real origin
+    A->>A: User unlocks (biometric or PIN)
+    A->>B: Signature
+    B->>S: Signed response
+    S->>S: Check challenge, origin, RP ID, signature
+```
+
+The **RP ID** is your domain. **Registration** creates the key pair; **authentication** signs a challenge with it.
+
+## Developer: build it
+
+Free and local: browsers allow WebAuthn on `http://localhost`.
+
+```bash
+npm init -y
+npm install @simplewebauthn/server@14 @simplewebauthn/browser@14 express@5 express-session
+mkdir public
+cp node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js public/webauthn.js
+node server.mjs   # open http://localhost:3000
+```
+
+`server.mjs`:
+
+```js
+import crypto from 'node:crypto';
+import express from 'express';
+import session from 'express-session';
+import * as webauthn from '@simplewebauthn/server';
+
+const rpID = 'localhost';
+const origin = 'http://localhost:3000';
+const users = new Map(); // name -> [credential]; use a database in production
+
+const app = express();
+app.use(express.json(), express.static('public'));
+app.use(session({
+  secret: crypto.randomBytes(32).toString('hex'),
+  resave: false, saveUninitialized: false,
+  cookie: { httpOnly: true, sameSite: 'strict' }, // add secure: true with HTTPS
+}));
+
+app.post('/register/options', async (req, res) => {
+  const { name } = req.body;
+  if (typeof name !== 'string' || !name) return res.sendStatus(400);
+  // Adding a key to an existing account requires being signed in as that user
+  if (users.has(name) && req.session.user !== name) return res.sendStatus(403);
+  const options = await webauthn.generateRegistrationOptions({
+    rpName: 'Passkey Lab', rpID, userName: name,
+    excludeCredentials: (users.get(name) ?? []).map((c) => ({ id: c.id })),
+    authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+  });
+  req.session.reg = { name, challenge: options.challenge };
+  res.json(options);
+});
+
+app.post('/register/verify', async (req, res) => {
+  const pending = req.session.reg;
+  delete req.session.reg; // single use
+  if (!pending) return res.sendStatus(400);
+  if (users.has(pending.name) && req.session.user !== pending.name)
+    return res.sendStatus(403);
+  try {
+    const { verified, registrationInfo } = await webauthn.verifyRegistrationResponse({
+      response: req.body, expectedChallenge: pending.challenge,
+      expectedOrigin: origin, expectedRPID: rpID,
+    });
+    if (!verified) return res.sendStatus(400);
+    users.set(pending.name, [...(users.get(pending.name) ?? []), registrationInfo.credential]);
+    res.json({ ok: true });
+  } catch { res.sendStatus(400); }
+});
+
+app.post('/login/options', async (req, res) => {
+  const options = await webauthn.generateAuthenticationOptions({
+    rpID, userVerification: 'required',
+  });
+  req.session.challenge = options.challenge;
+  res.json(options);
+});
+
+app.post('/login/verify', async (req, res) => {
+  const challenge = req.session.challenge;
+  delete req.session.challenge; // single use
+  const found = [...users].flatMap(([name, list]) => list.map((c) => ({ name, c })))
+    .find(({ c }) => c.id === req.body.id);
+  if (!challenge || !found) return res.sendStatus(401);
+  try {
+    const { verified, authenticationInfo } = await webauthn.verifyAuthenticationResponse({
+      response: req.body, expectedChallenge: challenge,
+      expectedOrigin: origin, expectedRPID: rpID, credential: found.c,
+    });
+    if (!verified) return res.sendStatus(401);
+    found.c.counter = authenticationInfo.newCounter;
+    req.session.regenerate(() => { // stops session fixation
+      req.session.user = found.name;
+      res.json({ user: found.name });
+    });
+  } catch { res.sendStatus(401); }
+});
+
+app.listen(3000, 'localhost');
+```
+
+`public/index.html`:
+
+```html
+<!doctype html>
+<input id="name" placeholder="username">
+<button id="reg">Register</button>
+<button id="login">Sign in</button>
+<pre id="out"></pre>
+<script src="webauthn.js"></script>
+<script>
+const { startRegistration, startAuthentication } = SimpleWebAuthnBrowser;
+const post = async (url, body = {}) => {
+  const r = await fetch(url, { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(url + ' ' + r.status);
+  return r.json();
+};
+const run = (fn) => async () => {
+  try { out.textContent = JSON.stringify(await fn()); }
+  catch (e) { out.textContent = e.message; }
+};
+reg.onclick = run(async () => {
+  const optionsJSON = await post('/register/options', { name: document.getElementById('name').value });
+  return post('/register/verify', await startRegistration({ optionsJSON }));
+});
+login.onclick = run(async () => {
+  const optionsJSON = await post('/login/options');
+  return post('/login/verify', await startAuthentication({ optionsJSON }));
+});
+</script>
+```
+
+**Cloud option:** Amazon Cognito (Essentials tier) supports passkey sign-in if you'd rather not run WebAuthn yourself.
+
+## Security: break it
+
+Passkeys resist phishing, so attackers go around them.
+
+```mermaid
+flowchart TD
+    A[Attacker] -.->|blocked| P[Phish the passkey]
+    A --> E[Abuse enrollment]
+    A --> R[Abuse account recovery]
+    A --> F[Force password or SMS fallback]
+    A --> S[Steal the session cookie]
+```
+
+**Lab:** delete the two `403` checks, register `alice`, then register `alice` again from a private window. The attacker now has a working passkey for her account. Restore the checks and confirm the attempt fails.
+
+| Test | Expected |
+|---|---|
+| Replay a captured `/login/verify` request | 401 |
+| Change `expectedOrigin` to simulate another site | Verification fails |
+| Enroll a key on someone else's account | 403 |
+| Sign in without user verification | Rejected |
+| Weaker fallback or recovery path | As strong as the passkey path, or alerted |
+
+### Tools
+
+- **Chrome DevTools, WebAuthn panel**: virtual authenticators for testing.
+- **Burp Suite**: replay and edit ceremony requests.
+- **Playwright** with Chrome's virtual authenticator: automated negative tests.
+
+## Hardening checklist
+
+- [ ] Challenges random, server-side and single use
+- [ ] Exact origin and RP ID checks
+- [ ] Recent authentication required to add or remove passkeys
+- [ ] Users notified of credential changes
+- [ ] Recovery and fallback reviewed as attack paths
+- [ ] Rate limits and CSRF protection
+- [ ] Device-bound keys for high-risk administrators
+
+---
+
+**Next:** [Part 7: API keys and HMAC](/tutorials/cloud-app-security/07-api-keys-hmac)

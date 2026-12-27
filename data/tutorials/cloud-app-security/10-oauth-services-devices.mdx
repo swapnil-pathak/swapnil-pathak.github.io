@@ -1,0 +1,117 @@
+---
+title: 'OAuth for Services and Devices'
+series: Cloud App Security
+seriesSlug: cloud-app-security
+chapter: Access control
+order: 10
+level: Intermediate
+summary: 'OAuth for jobs and devices, and how device code phishing works.'
+date: '2027-03-08'
+tier: free
+tags:
+  - oauth
+  - client-credentials
+  - device-flow
+  - phishing
+  - keycloak
+draft: true
+---
+
+## Background: how we got here
+
+**What came before:** IAM roles cover workloads calling AWS, and the OIDC code flow covers people with browsers.
+
+**Why it wasn't enough:**
+
+- A job calling a non-AWS API has no user.
+- A TV or command-line tool has no convenient browser.
+- Typing a password into the device would expose it.
+
+**What this adds:** OAuth's **client credentials** flow for services and **device flow** for limited devices.
+
+**What it leaves open:** a valid token still doesn't say whether this caller may access this particular record.
+
+```mermaid
+flowchart TD
+    N0["IAM and OIDC"] --> N1["OAuth for services and devices"] --> N2["API authorization"]
+    style N1 stroke-width:4px
+```
+
+## The basics
+
+```mermaid
+sequenceDiagram
+    participant D as Device
+    participant I as IdP
+    participant P as User phone
+    D->>I: Request device code
+    I->>D: device_code, user_code, URL
+    P->>I: Open URL, enter code, approve
+    D->>I: Poll until approved
+    I->>D: Tokens
+```
+
+## Developer: build it
+Use the local Keycloak from Part 2 (realm `lab` and user `alice`). The `--rm` container loses its data when stopped, so recreate the realm if you restarted it. Create two OpenID Connect clients:
+
+- `job`: client authentication **on**, **Service accounts** enabled.
+- `tv`: client authentication **off**, **OAuth 2.0 Device Authorization Grant** enabled.
+
+```bash
+BASE=http://localhost:8080/realms/lab/protocol/openid-connect
+
+# Client credentials (copy the secret from the job client's Credentials tab)
+export SECRET=<client-secret>
+curl -s $BASE/token -d grant_type=client_credentials -d client_id=job -d client_secret=$SECRET
+```
+
+`device.mjs`:
+
+```js
+const base = 'http://localhost:8080/realms/lab/protocol/openid-connect';
+const post = async (path, data) =>
+  (await fetch(base + path, { method: 'POST', body: new URLSearchParams(data) })).json();
+
+const start = await post('/auth/device', { client_id: 'tv' });
+console.log(`Visit ${start.verification_uri} and enter ${start.user_code}`);
+
+let wait = start.interval ?? 5;
+const end = Date.now() + start.expires_in * 1000;
+while (Date.now() < end) {
+  await new Promise((r) => setTimeout(r, wait * 1000));
+  const t = await post('/token', {
+    grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+    client_id: 'tv', device_code: start.device_code,
+  });
+  if (t.access_token) { console.log('approved'); break; }
+  if (t.error === 'slow_down') wait += 5;
+  else if (t.error !== 'authorization_pending') { console.log(t.error); break; }
+}
+```
+
+## Security: break it
+
+### Exploit it: device code phishing (your own lab)
+1. As the attacker, start a flow with `node device.mjs` and copy the code.
+2. As the victim, in a separate browser profile, open the printed URL, enter the code, sign in as `alice` and approve.
+3. The attacker's terminal prints `approved`: it now holds a token for `alice`.
+
+**Mitigate:** turn the grant off for every client that doesn't need it, keep code lifetimes short, warn users never to enter a code someone sent them, and alert on device sign-ins. To verify the first fix, disable **OAuth 2.0 Device Authorization Grant** on `tv` and rerun: no code is issued.
+
+**Device code phishing:** the attacker starts the flow, sends *their* code to the victim, and the victim approves it on the genuine login page. The attacker's device receives the tokens. MFA doesn't stop this, because the victim completes it. Reproduce it with two browser profiles and your own test user.
+
+| Test | Expected |
+|---|---|
+| Approve a code started elsewhere | Consent screen clearly names the app |
+| Wrong client secret | Rejected |
+| Excess scope request | Rejected |
+| Expired device code | Rejected |
+| Secret in a mobile app or repo | None found |
+
+**Tools:** Burp Suite, Gitleaks, IdP sign-in logs.
+
+**Checklist:** disable device flow where unneeded; short code lifetimes; restrict by device or network where possible; prefer workload federation or private key authentication over client secrets; alert on unusual device sign-ins. See RFC 8628.
+
+---
+
+**Next:** [Part 11: API authorization](/tutorials/cloud-app-security/11-api-authorization)

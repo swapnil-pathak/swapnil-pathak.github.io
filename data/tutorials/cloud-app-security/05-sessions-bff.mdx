@@ -1,0 +1,162 @@
+---
+title: 'Sessions, Cookies and the Backend-for-Frontend'
+series: Cloud App Security
+seriesSlug: cloud-app-security
+chapter: Protecting the login
+order: 5
+level: Intermediate
+summary: 'Keep tokens on the server with a Backend-for-Frontend and defend the session.'
+date: '2027-02-01'
+tier: free
+tags:
+  - sessions
+  - bff
+  - cookies
+  - session-fixation
+  - web-security
+draft: true
+---
+
+## Background: how we got here
+
+**What came before:** single-page apps received JWTs and often kept them in browser storage.
+
+**Why it wasn't enough:**
+
+- Any injected script could read and export the tokens.
+- Signed tokens stay valid until they expire, even after logout.
+
+**What this adds:** the **Backend-for-Frontend** keeps tokens on the server and gives the browser only an `HttpOnly` session cookie. It reuses the older session idea on purpose.
+
+**What it leaves open:** the session is only as strong as the login that created it, and passwords can be phished.
+
+```mermaid
+flowchart TD
+    N0["JWT in the browser"] --> N1["Sessions and BFF"] --> N2["Passkeys"]
+    style N1 stroke-width:4px
+```
+
+## The basics
+
+```mermaid
+flowchart LR
+    B[Browser] -->|HttpOnly cookie| F[BFF]
+    F -->|code + PKCE| I[Cognito]
+    F -->|access token| A[API]
+```
+
+## Developer: build it
+Reuses the Part 3 app client and Part 4 API.
+
+```bash
+npm install express@5 express-session openid-client@6
+export ISSUER=... CLIENT_ID=... API_URL=<ApiUrl>
+node bff.mjs   # open http://localhost:3000/login
+```
+
+`bff.mjs`:
+
+```js
+import crypto from 'node:crypto';
+import express from 'express';
+import session from 'express-session';
+import * as client from 'openid-client';
+
+const origin = 'http://localhost:3000';
+const config = await client.discovery(new URL(process.env.ISSUER),
+  process.env.CLIENT_ID, undefined, client.None());
+const app = express();
+app.use(session({
+  secret: crypto.randomBytes(32).toString('hex'), resave: false, saveUninitialized: false,
+  cookie: { httpOnly: true, sameSite: 'lax', maxAge: 15 * 60_000 }, // secure: true on HTTPS
+}));
+
+app.get('/login', async (req, res) => {
+  const verifier = client.randomPKCECodeVerifier();
+  const state = client.randomState();
+  req.session.flow = { verifier, state };
+  res.redirect(client.buildAuthorizationUrl(config, {
+    redirect_uri: `${origin}/callback`, scope: 'openid email', state,
+    code_challenge: await client.calculatePKCECodeChallenge(verifier),
+    code_challenge_method: 'S256',
+  }).href);
+});
+
+app.get('/callback', async (req, res) => {
+  const flow = req.session.flow;
+  if (!flow) return res.sendStatus(400);
+  try {
+    const tokens = await client.authorizationCodeGrant(config, new URL(req.originalUrl, origin),
+      { pkceCodeVerifier: flow.verifier, expectedState: flow.state });
+    req.session.regenerate(() => { // new ID after login
+      req.session.token = tokens.access_token;
+      res.redirect('/api/me');
+    });
+  } catch { res.sendStatus(401); }
+});
+
+app.get('/api/me', async (req, res) => {
+  if (!req.session.token) return res.sendStatus(401);
+  const r = await fetch(new URL('me', process.env.API_URL),
+    { headers: { authorization: `Bearer ${req.session.token}` } });
+  res.status(r.status).type('json').send(await r.text());
+});
+
+app.post('/logout', (req, res) => {
+  if (req.get('origin') !== origin) return res.sendStatus(403); // CSRF check
+  req.session.destroy(() => res.clearCookie('connect.sid').sendStatus(204));
+});
+
+app.listen(3000, 'localhost');
+```
+
+The in-memory store is for labs. Production needs a shared store, refresh handling and IdP logout.
+
+## Security: break it
+
+### Exploit it: session fixation (local)
+`fixation.mjs` accepts a session ID chosen by the client and keeps it after login.
+
+```js
+import http from 'node:http';
+import crypto from 'node:crypto';
+
+const FIXED = process.env.FIXED === '1';
+const sessions = new Map();
+
+http.createServer((req, res) => {
+  let sid = req.headers.cookie?.match(/sid=([\w-]+)/)?.[1];
+  if (req.url === '/login') { // pretend the password was checked
+    if (FIXED || !sid) sid = crypto.randomUUID(); // the fix: always a new ID
+    sessions.set(sid, 'alice');
+    return res.writeHead(200, { 'set-cookie': `sid=${sid}; HttpOnly; SameSite=Lax` }).end();
+  }
+  res.end(sessions.get(sid) ?? 'anonymous');
+}).listen(4005, '127.0.0.1');
+```
+
+```bash
+node fixation.mjs &
+curl -s -H 'Cookie: sid=attacker-chosen' http://127.0.0.1:4005/login   # victim logs in
+curl -s -H 'Cookie: sid=attacker-chosen' http://127.0.0.1:4005/me      # prints alice
+```
+
+**Mitigate:** issue a new session ID at login (`req.session.regenerate` in the BFF). Restart with `FIXED=1` and the attacker sees `anonymous`.
+
+| Attack | Test | Defense |
+|---|---|---|
+| Token theft by XSS | Search browser storage | Tokens stay server-side |
+| Session fixation | Compare cookie before and after login | Regenerate ID |
+| CSRF | POST `/logout` from another origin | SameSite, origin check or CSRF token |
+| Cookie theft | Copy the cookie to another browser | Short lifetime, revocation, re-authentication |
+| Logout | Reuse the old cookie | 401 |
+
+A BFF protects tokens, but **XSS can still send requests as the user** while the page is open. Fix XSS and add a Content Security Policy.
+
+**Tools:** Burp Suite, OWASP ZAP, DevTools.
+
+**Checklist:** `HttpOnly`, `Secure`, `SameSite`, `__Host-` prefix on HTTPS; idle and absolute timeouts; state-changing actions never use GET.
+
+---
+
+**Next:** [Part 6: Passkeys](/tutorials/cloud-app-security/06-passkeys)

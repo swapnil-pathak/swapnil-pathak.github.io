@@ -1,0 +1,176 @@
+---
+title: 'API Authorization: A Valid Token Is Not Permission'
+series: Cloud App Security
+seriesSlug: cloud-app-security
+chapter: Access control
+order: 11
+level: Intermediate
+summary: 'Why a valid token is not permission, with a BOLA lab and fix.'
+date: '2027-03-15'
+tier: free
+tags:
+  - authorization
+  - api-security
+  - bola
+  - idor
+  - dynamodb
+draft: true
+---
+
+## Background: how we got here
+
+**What came before:** every mechanism so far answers who is calling, or grants broad scopes and roles.
+
+**Why it wasn't enough:**
+
+- LDAP groups say "Alice is in Finance"; scopes say "this app may read notes".
+- Neither answers **"may Alice read note 42?"**
+- Access control lists became roles (RBAC), then attribute (ABAC) and relationship (ReBAC) models as rules grew.
+
+**What this adds:** checks on every function, object and field, in code or a policy engine such as Cedar, Open Policy Agent or OpenFGA.
+
+**What it leaves open:** these checks assume software does what its author intended. AI agents choose their own actions.
+
+```mermaid
+flowchart TD
+    N0["Authentication"] --> N1["API authorization"] --> N2["AI agent auth"]
+    style N1 stroke-width:4px
+```
+
+## The basics
+
+| Model | Question | Where it strains |
+|---|---|---|
+| ACL | Is this user on this object's list? | Hard to manage at scale |
+| RBAC | Does this role allow it? | "Editor" of *which* document? Role explosion |
+| ABAC | Do user, resource and context attributes match? | Policies get hard to reason about |
+| ReBAC | Is the user related to this object? | Needs a relationship store |
+
+```mermaid
+flowchart TD
+    R[Request] --> A{Valid token?}
+    A -->|No| X[401]
+    A -->|Yes| F{May this role use this function?}
+    F -->|No| Y[403]
+    F -->|Yes| O{May this user touch this object?}
+    O -->|No| Z[404 or 403]
+    O -->|Yes| P[Allow only permitted fields]
+```
+
+The OWASP API Security Top 10 (2023) puts **Broken Object Level Authorization** (BOLA, often called IDOR) first.
+
+## Developer: build it
+
+Extends the Part 4 function and Part 9 table. Add `dynamodb:GetItem` to the function's policy actions, and add this under its `Environment.Variables`:
+
+```yaml
+          NOTES_TABLE: !Ref Notes
+```
+
+```bash
+cd api && npm install @aws-sdk/client-dynamodb @aws-sdk/lib-dynamodb && cd ..
+```
+
+Add to the top of `api/index.mjs`:
+
+```js
+import { randomUUID } from 'node:crypto';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
+
+const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const TableName = process.env.NOTES_TABLE;
+```
+
+Add inside the handler, after token verification:
+
+```js
+  const method = event.requestContext.http.method;
+
+  if (method === 'POST' && event.rawPath === '/notes') {
+    let input;
+    try { input = JSON.parse(event.body); } catch { return reply(400, { error: 'bad json' }); }
+    const text = input?.text;
+    if (typeof text !== 'string' || text.length > 1000)
+      return reply(400, { error: 'invalid text' });
+    // Only allow-listed fields; the owner comes from the token
+    const item = { userId: claims.sub, noteId: randomUUID(), text };
+    await db.send(new PutCommand({ TableName, Item: item }));
+    return reply(201, item);
+  }
+
+  const match = event.rawPath.match(/^\/notes\/([\w-]+)$/);
+  if (method === 'GET' && match) {
+    const { Item } = await db.send(new GetCommand({
+      TableName, Key: { userId: claims.sub, noteId: match[1] },
+    }));
+    return Item ? reply(200, Item) : reply(404, { error: 'not found' });
+  }
+```
+
+The partition key makes another user's note unreachable through this route.
+
+## Security: break it
+
+### Vulnerable lab (local, `bola.mjs`)
+
+The `x-user` header stands in for a verified token.
+
+```js
+import http from 'node:http';
+
+const notes = {
+  1: { owner: 'alice', text: 'alice secret' },
+  2: { owner: 'bob', text: 'bob secret' },
+};
+
+http.createServer((req, res) => {
+  const user = req.headers['x-user'];
+  if (!user) return res.writeHead(401).end();
+  const note = notes[req.url.split('/').pop()];
+  if (!note) return res.writeHead(404).end();
+  // BUG: authenticated, but ownership is never checked
+  res.end(JSON.stringify(note));
+}).listen(4001, '127.0.0.1');
+```
+
+```bash
+node bola.mjs &
+curl -H 'x-user: alice' http://127.0.0.1:4001/notes/2   # leaks Bob's note
+```
+
+**Fix:** `if (note.owner !== user) return res.writeHead(404).end();`
+
+### Test plan
+
+Create two users, A and B, then replay A's requests with B's token.
+
+| Test | Try | Expected |
+|---|---|---|
+| BOLA | B reads A's `noteId` | 404 |
+| Mass assignment | POST with `"userId":"<A>"` | Ignored |
+| Function level | Normal user calls `/admin` | 403 |
+| Method tampering | `DELETE` or `PUT` on a note | Rejected |
+| Hidden routes | Old or undocumented paths | 404 |
+
+Random IDs make guessing harder but are **not** authorization.
+
+### Tools
+
+- **Burp Autorize** extension: replays requests as another user.
+- **OWASP ZAP**: scan from an OpenAPI definition.
+- **Postman / Bruno**: two-user tests you can run in CI.
+- **ffuf**: find unlisted routes.
+
+## Hardening checklist
+
+- [ ] Deny by default
+- [ ] Ownership or tenant check on every object access
+- [ ] Identity taken from the token, never the request body
+- [ ] Allow-listed input and output fields
+- [ ] Cross-user tests in CI
+- [ ] Denied access logged and alerted
+
+---
+
+**Next:** [Part 12: AI agent auth](/tutorials/cloud-app-security/12-ai-agent-auth)

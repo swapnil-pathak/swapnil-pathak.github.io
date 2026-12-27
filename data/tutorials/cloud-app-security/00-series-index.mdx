@@ -1,0 +1,108 @@
+---
+title: 'Build It, Break It, Fix It: A Developer and Security Guide to Modern Cloud Apps'
+series: Cloud App Security
+seriesSlug: cloud-app-security
+chapter: Foundations
+order: 0
+level: Beginner
+summary: 'How authentication and authorization evolved, built and broken in free and local labs across 12 lessons.'
+date: '2027-01-04'
+tier: free
+tags:
+  - cloud-security
+  - authentication
+  - authorization
+  - identity
+draft: true
+---
+
+Every article looks at one topic from two seats:
+
+- **Developer:** how do I implement this?
+- **Security:** how do I break it, detect it, and harden it?
+
+## The story in order
+
+Each article starts with what came before, why it fell short, and what that led to.
+
+```mermaid
+flowchart TD
+    subgraph People
+      A[LDAP and Kerberos] --> B[SAML] --> C[OIDC] --> D[JWT] --> E[Sessions and BFF] --> F[Passkeys]
+    end
+    subgraph Machines
+      G[API keys] --> H[mTLS] --> I[AWS IAM] --> J[OAuth services]
+    end
+    subgraph Permission
+      K[API authorization] --> L[AI agents]
+    end
+    F --> G
+    J --> K
+```
+
+The order follows problem and response, not strict dates. Several of these grew in parallel, and most are still in use.
+
+| Part | Article |
+|---|---|
+| 1 | [LDAP and Kerberos](/tutorials/cloud-app-security/01-ldap-kerberos) |
+| 2 | [SAML](/tutorials/cloud-app-security/02-saml) |
+| 3 | [OIDC](/tutorials/cloud-app-security/03-oidc) |
+| 4 | [JWT](/tutorials/cloud-app-security/04-jwt) |
+| 5 | [Sessions and BFF](/tutorials/cloud-app-security/05-sessions-bff) |
+| 6 | [Passkeys](/tutorials/cloud-app-security/06-passkeys) |
+| 7 | [API keys and HMAC](/tutorials/cloud-app-security/07-api-keys-hmac) |
+| 8 | [mTLS](/tutorials/cloud-app-security/08-mtls-workload) |
+| 9 | [AWS IAM](/tutorials/cloud-app-security/09-aws-iam) |
+| 10 | [OAuth for services and devices](/tutorials/cloud-app-security/10-oauth-services-devices) |
+| 11 | [API authorization](/tutorials/cloud-app-security/11-api-authorization) |
+| 12 | [AI agent auth](/tutorials/cloud-app-security/12-ai-agent-auth) |
+
+**Planned next:** secrets management, supply chain security, logging and incident response.
+
+## Lab architecture
+
+```mermaid
+flowchart LR
+    U[User] -->|1. Login + PKCE| C[Cognito]
+    C -->|2. Tokens| U
+    U -->|3. Bearer access token| L[Lambda Function URL]
+    L -->|4. Verify with JWKS| C
+    L -->|5. IAM role| D[(DynamoDB)]
+    G[GitHub Actions] -->|OIDC| S[AWS STS]
+```
+
+## Prerequisites
+
+- An AWS account used only for labs
+- AWS CLI v2, a recent AWS SAM CLI, Node.js 24
+- Docker (Parts 1, 2 and 10) and OpenSSL (Parts 7 and 8)
+- Optional: Burp Suite Community, Python 3
+
+## Cost
+
+New AWS accounts get up to \$200 in credits, and the Free plan closes after six months or when the credits run out. Lambda, DynamoDB and Cognito also have always-free monthly allowances (Cognito: 10,000 monthly active users on Lite or Essentials). Supporting services such as S3 and CloudWatch Logs can consume credits or bill small amounts, so set a budget alert and delete the stack when you finish. Check current pricing before publishing or deploying.
+
+## Rules of engagement
+
+Run every attack only against code and accounts you own, or have written permission to test. Follow the AWS penetration testing policy.
+
+## Which one do I use?
+
+| Need | Use |
+|---|---|
+| Internal legacy app checking a directory | LDAPS |
+| Windows domain single sign-on | Kerberos |
+| Enterprise SSO into SaaS that requires it | SAML 2.0 |
+| New web or mobile login | OIDC |
+| Delegated API access | OAuth 2.0 |
+| Workload to cloud | IAM roles and federation |
+| Phishing-resistant sign-in | Passkeys |
+
+```mermaid
+flowchart TD
+    Q{What needs access?} -->|A person| P{Partner requires SAML?}
+    Q -->|An app for a user| O[OAuth 2.0]
+    Q -->|A workload| R[IAM role / federation]
+    P -->|Yes| S[SAML]
+    P -->|No| C[OIDC]
+```

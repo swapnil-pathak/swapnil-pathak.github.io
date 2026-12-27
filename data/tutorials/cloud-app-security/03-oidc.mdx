@@ -1,0 +1,261 @@
+---
+title: 'Signing In with OpenID Connect (OIDC)'
+series: Cloud App Security
+seriesSlug: cloud-app-security
+chapter: Federation and tokens
+order: 3
+level: Intermediate
+summary: 'Sign users in with OIDC and PKCE, then test redirect URI and code attacks.'
+date: '2027-01-18'
+tier: free
+tags:
+  - authentication
+  - oidc
+  - oauth
+  - pkce
+  - aws-cognito
+draft: true
+---
+
+## Background: how we got here
+
+**What came before:** SAML solved browser single sign-on between organizations.
+
+**Why it wasn't enough:**
+
+- Mobile and single-page apps struggle with signed XML.
+- Users wanted apps to read their data **without sharing a password**. **OAuth 2.0** solved that with limited access tokens.
+- OAuth says what an app may *do*, not who the user *is*. Homegrown "log in with" schemes were inconsistent, and some accepted tokens issued to a different app.
+
+**What this adds:** **OIDC** is a standard identity layer on OAuth 2.0: an ID token naming its intended app, discovery and published keys.
+
+**What it leaves open:** it hands you tokens. You still have to verify them correctly and store them safely.
+
+```mermaid
+flowchart TD
+    N0["SAML"] --> N1["OAuth 2.0"] --> N2["OIDC"] --> N3["JWT verification"]
+    style N2 stroke-width:4px
+```
+
+## The basics
+
+**OAuth 2.0** is about *authorization*: letting an app call an API on a user's behalf. **OIDC** adds *authentication* on top: proof of who signed in.
+
+| Term | Meaning |
+|---|---|
+| Identity provider (IdP) | Authenticates the user (here, Amazon Cognito) |
+| Client / relying party | Your app |
+| Resource server | Your API |
+| ID token | Tells the **client** who the user is |
+| Access token | Lets the client call the **API** |
+| Refresh token | Gets new tokens without another login |
+
+### Authorization Code flow with PKCE
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant A as App
+    participant I as IdP
+    A->>B: Redirect with state, nonce, code_challenge
+    B->>I: Log in
+    I->>B: Redirect back with code and state
+    B->>A: code and state
+    A->>I: code and code_verifier
+    I->>A: ID, access and refresh tokens
+```
+
+Each value blocks a specific attack:
+
+- `state` ties the response to the request you started (login CSRF).
+- `nonce` ties the ID token to this login (token replay).
+- **PKCE** makes a stolen code useless without the verifier.
+- **Exact redirect URI matching** stops codes being sent to an attacker.
+
+The implicit and password grants are outdated. See RFC 9700, the OAuth 2.0 Security Best Current Practice.
+
+## Developer: build it
+
+### 1. Infrastructure (`template.yaml`)
+
+```yaml
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+
+Resources:
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolTier: ESSENTIALS
+      UsernameAttributes: [email]
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true   # no open self sign-up
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Sub blog-lab-${AWS::AccountId}
+      ManagedLoginVersion: 1
+      UserPoolId: !Ref UserPool
+
+  AppClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false              # public client, so use PKCE
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email]
+      SupportedIdentityProviders: [COGNITO]
+      CallbackURLs: ['http://localhost:3000/callback']
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      AccessTokenValidity: 15
+      IdTokenValidity: 15
+      TokenValidityUnits:
+        AccessToken: minutes
+        IdToken: minutes
+
+Outputs:
+  UserPoolId:
+    Value: !Ref UserPool
+  ClientId:
+    Value: !Ref AppClient
+```
+
+```bash
+sam deploy --guided --stack-name auth-lab
+
+# Create a test user (use your own password)
+export POOL=<UserPoolId>
+aws cognito-idp admin-create-user --user-pool-id $POOL \
+  --username alice@example.com --message-action SUPPRESS
+aws cognito-idp admin-set-user-password --user-pool-id $POOL \
+  --username alice@example.com --password '<LongPassword1!>' --permanent
+```
+
+### 2. Login client (`login.mjs`)
+
+```bash
+npm init -y && npm install openid-client@6
+export ISSUER=https://cognito-idp.<region>.amazonaws.com/$POOL
+export CLIENT_ID=<ClientId>
+node login.mjs
+```
+
+```js
+import http from 'node:http';
+import * as client from 'openid-client';
+
+const config = await client.discovery(
+  new URL(process.env.ISSUER), process.env.CLIENT_ID, undefined, client.None());
+
+const verifier = client.randomPKCECodeVerifier();
+const state = client.randomState();
+const nonce = client.randomNonce();
+
+const authUrl = client.buildAuthorizationUrl(config, {
+  redirect_uri: 'http://localhost:3000/callback',
+  scope: 'openid email',
+  code_challenge: await client.calculatePKCECodeChallenge(verifier),
+  code_challenge_method: 'S256',
+  state,
+  nonce,
+});
+
+http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost:3000');
+  if (url.pathname !== '/callback') return res.writeHead(404).end();
+  try {
+    const tokens = await client.authorizationCodeGrant(config, url, {
+      pkceCodeVerifier: verifier,
+      expectedState: state,
+      expectedNonce: nonce,
+    });
+    console.log('User:', tokens.claims().sub);
+    console.log('ACCESS_TOKEN=' + tokens.access_token); // lab only, never log tokens
+    res.end('Signed in. You can close this tab.');
+  } catch (err) {
+    console.error(err.message);
+    res.writeHead(401).end('Login failed');
+  }
+}).listen(3000, '127.0.0.1', () => console.log('Open:', authUrl.href));
+```
+
+The library validates the callback and ID token claims. Don't hand-roll this in production.
+
+In a real web app, keep tokens on the server and give the browser an `HttpOnly`, `Secure`, `SameSite` session cookie (the Backend-for-Frontend pattern).
+
+## Security: break it
+
+### Exploit it: weak redirect URI matching (local)
+A toy authorization server that checks only the start of the URI.
+
+`redirect.mjs`:
+
+```js
+const registered = 'https://app.example.com';
+const weak = (uri) => uri.startsWith(registered);
+const strict = (uri) => uri === `${registered}/callback`;
+
+const evil = 'https://app.example.com.evil.test/callback';
+for (const [name, allowed] of Object.entries({ weak, strict })) {
+  console.log(name, allowed(evil)
+    ? `sends ${new URL(evil).host} the authorization code`
+    : 'rejects the request');
+}
+```
+
+The attacker sends the victim a genuine login link with their own `redirect_uri`. With weak matching, the code lands on the attacker's host.
+
+**Mitigate:** register full redirect URIs and compare them exactly, with no wildcards. PKCE limits the damage of a stolen code, but not when the attacker started the flow and holds the verifier.
+
+
+| Test | How | Secure result |
+|---|---|---|
+| Redirect URI manipulation | Change `redirect_uri` to another host, path or subdomain | IdP shows an error and does not redirect |
+| Missing PKCE | Remove `code_challenge` | Request rejected, or your policy requires it elsewhere |
+| Wrong verifier | Exchange a code with a different `code_verifier` | `invalid_grant` |
+| State tampering | Edit `state` on the callback | App rejects the login |
+| Code replay | Exchange the same code twice | Second attempt fails |
+| Open sign-up | Call `aws cognito-idp sign-up` with the client ID | `NotAuthorizedException` |
+
+**Important finding to verify:** an IdP may *support* PKCE without *requiring* it. Remove the challenge and see what your pool does. A public client must always send it, and you should record the result as a risk if the server accepts requests without it.
+
+Manual code exchange for the replay and verifier tests (get a fresh code by stopping the app and copying it from the browser address bar):
+
+```bash
+curl -s -X POST \
+  "https://blog-lab-<account>.auth.<region>.amazoncognito.com/oauth2/token" \
+  -d grant_type=authorization_code \
+  -d client_id=$CLIENT_ID \
+  -d redirect_uri=http://localhost:3000/callback \
+  -d code=<code> \
+  -d code_verifier=<verifier>
+```
+
+To see the verifier in your lab, print it from `login.mjs`.
+
+### Tools
+
+- **Burp Suite**: intercept and edit authorization and token requests.
+- **OWASP ZAP**: free proxy and scanner.
+- **Browser DevTools**: inspect redirects, cookies and storage.
+- **AWS CloudTrail**: review Cognito API activity.
+
+## Hardening checklist
+
+- [ ] Authorization Code flow with PKCE (S256)
+- [ ] Exact redirect URIs, no production `localhost`
+- [ ] `state` and `nonce` validated
+- [ ] Self sign-up disabled unless you need it
+- [ ] MFA or passkeys enabled for real users
+- [ ] Short token lifetimes and refresh token rotation
+- [ ] No tokens in URLs, logs or `localStorage`
+
+---
+
+**Next:** [Part 4: JWT](/tutorials/cloud-app-security/04-jwt)
