@@ -9,15 +9,17 @@ export default function NotFound() {
         </h1>
       </div>
       <div className="max-w-md">
-        <p className="mb-4 text-xl leading-normal font-bold md:text-2xl">
-          Sorry we couldn't find this page.
+        <p className="mb-3 text-xl leading-normal font-bold text-gray-900 md:text-2xl dark:text-gray-100">
+          Page not found.
         </p>
-        <p className="mb-8">But dont worry, you can find plenty of other things on our homepage.</p>
+        <p className="mb-8 text-sm text-gray-600 dark:text-gray-400">
+          The page you&apos;re looking for doesn&apos;t exist or may have moved.
+        </p>
         <Link
           href="/"
-          className="focus:shadow-outline-blue inline rounded-lg border border-transparent bg-blue-600 px-4 py-2 text-sm leading-5 font-medium text-white shadow-xs transition-colors duration-150 hover:bg-blue-700 focus:outline-hidden dark:hover:bg-blue-500"
+          className="bg-primary-600 hover:bg-primary-700 dark:bg-primary-500 dark:hover:bg-primary-400 inline-flex items-center rounded-lg px-4 py-2.5 text-sm font-medium text-white shadow-xs transition-colors dark:text-gray-950"
         >
-          Back to homepage
+          Back to home &rarr;
         </Link>
       </div>
     </div>
