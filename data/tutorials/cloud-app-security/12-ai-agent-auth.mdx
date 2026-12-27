@@ -78,7 +78,8 @@ async function callTool(token, tool) {
   try {
     const { payload } = await jwtVerify(token, publicKey,
       { issuer, audience, algorithms: ['ES256'], requiredClaims: ['exp', 'sub'] });
-    if (!Object.hasOwn(needed, tool) || !payload.scope?.split(' ').includes(needed[tool]))
+    const scopes = typeof payload.scope === 'string' ? payload.scope.split(' ') : [];
+    if (!Object.hasOwn(needed, tool) || !scopes.includes(needed[tool]))
       return 403;
     console.log(`audit user=${payload.sub} agent=${payload.act?.sub} tool=${tool}`);
     return 200;

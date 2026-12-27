@@ -74,9 +74,10 @@ app.use(session({
 app.get('/login', async (req, res) => {
   const verifier = client.randomPKCECodeVerifier();
   const state = client.randomState();
-  req.session.flow = { verifier, state };
+  const nonce = client.randomNonce();
+  req.session.flow = { verifier, state, nonce };
   res.redirect(client.buildAuthorizationUrl(config, {
-    redirect_uri: `${origin}/callback`, scope: 'openid email', state,
+    redirect_uri: `${origin}/callback`, scope: 'openid email', state, nonce,
     code_challenge: await client.calculatePKCECodeChallenge(verifier),
     code_challenge_method: 'S256',
   }).href);
@@ -84,13 +85,15 @@ app.get('/login', async (req, res) => {
 
 app.get('/callback', async (req, res) => {
   const flow = req.session.flow;
+  delete req.session.flow; // single use
   if (!flow) return res.sendStatus(400);
   try {
     const tokens = await client.authorizationCodeGrant(config, new URL(req.originalUrl, origin),
-      { pkceCodeVerifier: flow.verifier, expectedState: flow.state });
-    req.session.regenerate(() => { // new ID after login
+      { pkceCodeVerifier: flow.verifier, expectedState: flow.state, expectedNonce: flow.nonce });
+    req.session.regenerate((err) => { // new ID after login
+      if (err) return res.sendStatus(500);
       req.session.token = tokens.access_token;
-      res.redirect('/api/me');
+      req.session.save((saveErr) => saveErr ? res.sendStatus(500) : res.redirect('/api/me'));
     });
   } catch { res.sendStatus(401); }
 });

@@ -79,7 +79,7 @@ In the admin console:
 2. Create a client of type **SAML** with Client ID `saml-lab-sp`.
 3. Set the valid redirect URI to `http://localhost:3001/acs`.
 4. Enable **Sign documents** and **Sign assertions**. For this lab, disable **Client signature required**.
-5. Copy the signing certificate from `http://localhost:8080/realms/lab/protocol/saml/descriptor` into `idp.pem`, wrapped in `BEGIN/END CERTIFICATE` lines.
+5. Copy the `<X509Certificate>` from the `<KeyDescriptor use="signing">` block at `http://localhost:8080/realms/lab/protocol/saml/descriptor` into `idp.pem`, wrapped in `BEGIN/END CERTIFICATE` lines.
 
 ```bash
 npm init -y && npm install @node-saml/node-saml@^5.1.0 express@5

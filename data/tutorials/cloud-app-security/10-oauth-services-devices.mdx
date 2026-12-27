@@ -73,6 +73,10 @@ const post = async (path, data) =>
   (await fetch(base + path, { method: 'POST', body: new URLSearchParams(data) })).json();
 
 const start = await post('/auth/device', { client_id: 'tv' });
+if (start.error || !start.device_code) {
+  console.error(start.error ?? 'device authorization failed');
+  process.exit(1);
+}
 console.log(`Visit ${start.verification_uri} and enter ${start.user_code}`);
 
 let wait = start.interval ?? 5;

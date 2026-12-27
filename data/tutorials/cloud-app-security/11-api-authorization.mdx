@@ -61,7 +61,7 @@ The OWASP API Security Top 10 (2023) puts **Broken Object Level Authorization** 
 
 ## Developer: build it
 
-Extends the Part 4 function and Part 9 table. Add `dynamodb:GetItem` to the function's policy actions, and add this under its `Environment.Variables`:
+Extends the Part 4 function and Part 9 table. Replace `dynamodb:Query` with `dynamodb:GetItem` in the function's policy actions (least privilege — this code only uses `GetItem` and `PutItem`), and add this under its `Environment.Variables`:
 
 ```yaml
           NOTES_TABLE: !Ref Notes

@@ -51,7 +51,8 @@ sequenceDiagram
 ## Developer: build it
 ```bash
 # Lab CA, server and client certificates
-openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout ca.key -out ca.crt -subj "/CN=Lab CA"
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout ca.key -out ca.crt -subj "/CN=Lab CA" \
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
 issue() {
   openssl req -newkey rsa:2048 -nodes -keyout $1.key -out $1.csr -subj "/CN=$2"
   printf "subjectAltName=DNS:$2\nextendedKeyUsage=$3" > $1.ext
@@ -72,9 +73,10 @@ https.createServer({
   key: read('server.key'), cert: read('server.crt'), ca: read('ca.crt'),
   requestCert: true, rejectUnauthorized: true, minVersion: 'TLSv1.2',
 }, (req, res) => {
-  const name = req.socket.getPeerCertificate().subject.CN;
-  if (name !== 'orders-service') return res.writeHead(403).end(); // authorize too
-  res.end(`hello ${name}\n`);
+  // Authorize on SAN (DNS or SPIFFE URI), not deprecated subject.CN
+  const sans = (req.socket.getPeerCertificate().subjectaltname ?? '').split(', ');
+  if (!sans.includes('DNS:orders-service')) return res.writeHead(403).end();
+  res.end('hello orders-service\n');
 }).listen(4443, '127.0.0.1');
 ```
 
@@ -98,7 +100,8 @@ rejectUnauthorized: true   ->   rejectUnauthorized: false
 Restart it, then forge a certificate that only *claims* to be the orders service:
 
 ```bash
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout evil.key -out evil.crt -subj "/CN=orders-service"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout evil.key -out evil.crt \
+  -subj "/CN=orders-service" -addext "subjectAltName=DNS:orders-service"
 curl --cacert ca.crt --cert evil.crt --key evil.key https://localhost:4443
 ```
 

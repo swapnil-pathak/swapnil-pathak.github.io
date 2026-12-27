@@ -98,7 +98,7 @@ Resources:
     Type: AWS::Cognito::UserPoolDomain
     Properties:
       Domain: !Sub blog-lab-${AWS::AccountId}
-      ManagedLoginVersion: 1
+      ManagedLoginVersion: 1             # 1 = Classic Hosted UI; use 2 for Managed Login
       UserPoolId: !Ref UserPool
 
   AppClient:
@@ -232,7 +232,7 @@ curl -s -X POST \
   "https://blog-lab-<account>.auth.<region>.amazoncognito.com/oauth2/token" \
   -d grant_type=authorization_code \
   -d client_id=$CLIENT_ID \
-  -d redirect_uri=http://localhost:3000/callback \
+  --data-urlencode redirect_uri=http://localhost:3000/callback \
   -d code=<code> \
   -d code_verifier=<verifier>
 ```

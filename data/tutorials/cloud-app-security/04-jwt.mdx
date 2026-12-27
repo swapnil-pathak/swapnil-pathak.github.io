@@ -115,8 +115,9 @@ const reply = (statusCode, body) => ({
 });
 
 export const handler = async (event) => {
-  const [scheme, token] = (event.headers.authorization ?? '').split(' ');
-  if (scheme !== 'Bearer' || !token) return reply(401, { error: 'unauthorized' });
+  const match = (event.headers.authorization ?? '').match(/^Bearer\s+(\S+)$/i);
+  if (!match) return reply(401, { error: 'unauthorized' });
+  const token = match[1];
 
   let claims;
   try {
@@ -153,10 +154,9 @@ A public function URL can be hit by anyone, and unauthenticated traffic still in
 import http from 'node:http';
 import crypto from 'node:crypto';
 
-const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+const { publicKey } = crypto.generateKeyPairSync('rsa', {
   modulusLength: 2048,
   publicKeyEncoding: { type: 'spki', format: 'pem' },
-  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
 });
 const dec = (s) => JSON.parse(Buffer.from(s, 'base64url'));
 

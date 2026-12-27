@@ -68,12 +68,18 @@ const sha = (d) => crypto.createHash('sha256').update(d).digest('hex');
 http.createServer((req, res) => {
   const chunks = [];
   let size = 0;
-  req.on('data', (c) => { if ((size += c.length) > 10_000) req.destroy(); else chunks.push(c); });
+  let aborted = false;
+  req.on('data', (c) => {
+    if ((size += c.length) > 10_000) { aborted = true; req.destroy(); }
+    else chunks.push(c);
+  });
   req.on('end', () => {
+    if (aborted) return;
     const { 'x-key-id': id, 'x-time': time, 'x-nonce': nonce, 'x-signature': sig = '' } = req.headers;
     const secret = Object.hasOwn(secrets, id ?? '') ? secrets[id] : null;
     const fresh = Math.abs(Date.now() - Number(time)) < 60_000;
-    if (!secret || !fresh || !nonce) return res.writeHead(401).end();
+    if (!secret || !fresh || !nonce || typeof sig !== 'string' || !/^[0-9a-f]{64}$/i.test(sig))
+      return res.writeHead(401).end();
 
     const data = [req.method, req.url, time, nonce, sha(Buffer.concat(chunks))].join('\n');
     const expected = crypto.createHmac('sha256', secret).update(data).digest();

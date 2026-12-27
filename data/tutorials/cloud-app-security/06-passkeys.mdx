@@ -112,8 +112,14 @@ app.post('/register/verify', async (req, res) => {
       expectedOrigin: origin, expectedRPID: rpID,
     });
     if (!verified) return res.sendStatus(400);
+    if ([...users.values()].flat().some((c) => c.id === registrationInfo.credential.id))
+      return res.sendStatus(409);
     users.set(pending.name, [...(users.get(pending.name) ?? []), registrationInfo.credential]);
-    res.json({ ok: true });
+    req.session.regenerate((err) => {
+      if (err) return res.sendStatus(500);
+      req.session.user = pending.name;
+      req.session.save((saveErr) => saveErr ? res.sendStatus(500) : res.json({ ok: true }));
+    });
   } catch { res.sendStatus(400); }
 });
 
@@ -138,9 +144,10 @@ app.post('/login/verify', async (req, res) => {
     });
     if (!verified) return res.sendStatus(401);
     found.c.counter = authenticationInfo.newCounter;
-    req.session.regenerate(() => { // stops session fixation
+    req.session.regenerate((err) => { // stops session fixation
+      if (err) return res.sendStatus(500);
       req.session.user = found.name;
-      res.json({ user: found.name });
+      req.session.save((saveErr) => saveErr ? res.sendStatus(500) : res.json({ user: found.name }));
     });
   } catch { res.sendStatus(401); }
 });
