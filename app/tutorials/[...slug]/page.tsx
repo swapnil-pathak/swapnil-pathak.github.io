@@ -4,6 +4,7 @@ import 'katex/dist/katex.css'
 import { notFound } from 'next/navigation'
 import { Metadata } from 'next'
 import { allTutorials } from 'contentlayer/generated'
+import { isVisible } from 'app/content'
 import { MDXLayoutRenderer } from 'pliny/mdx-components'
 import { components } from '@/components/MDXComponents'
 import TutorialLayout from '@/layouts/TutorialLayout'
@@ -31,9 +32,8 @@ export async function generateMetadata(props: {
 }
 
 export const generateStaticParams = async () => {
-  const isProduction = process.env.NODE_ENV === 'production'
   return allTutorials
-    .filter((t) => !isProduction || t.draft !== true)
+    .filter((t) => isVisible(t))
     .map((t) => ({
       slug: t.slug.split('/').map((segment) => decodeURI(segment)),
     }))
@@ -42,15 +42,14 @@ export const generateStaticParams = async () => {
 export default async function TutorialLessonPage(props: { params: Promise<{ slug: string[] }> }) {
   const params = await props.params
   const slug = decodeURI(params.slug.join('/'))
-  const isProduction = process.env.NODE_ENV === 'production'
 
   const tutorial = allTutorials.find((t) => t.slug === slug)
-  if (!tutorial || (isProduction && tutorial.draft)) {
+  if (!tutorial || !isVisible(tutorial)) {
     return notFound()
   }
 
   const seriesLessons = allTutorials
-    .filter((t) => t.seriesSlug === tutorial.seriesSlug && (!isProduction || t.draft !== true))
+    .filter((t) => t.seriesSlug === tutorial.seriesSlug && isVisible(t))
     .sort((a, b) => a.order - b.order)
 
   const currentIndex = seriesLessons.findIndex((t) => t.slug === tutorial.slug)

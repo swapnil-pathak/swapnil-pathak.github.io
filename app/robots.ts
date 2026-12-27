@@ -1,9 +1,18 @@
 import { MetadataRoute } from 'next'
 import siteMetadata from '@/data/siteMetadata'
+import { showDrafts } from 'app/content'
 
 export const dynamic = 'force-static'
 
 export default function robots(): MetadataRoute.Robots {
+  if (showDrafts) {
+    return {
+      rules: {
+        userAgent: '*',
+        disallow: '/',
+      },
+    }
+  }
   return {
     rules: {
       userAgent: '*',

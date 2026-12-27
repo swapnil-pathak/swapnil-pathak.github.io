@@ -6,6 +6,7 @@ import siteMetadata from '../data/siteMetadata.js'
 import tagData from '../app/tag-data.json' with { type: 'json' }
 import { allBlogs } from '../.contentlayer/generated/index.mjs'
 import { sortPosts } from 'pliny/utils/contentlayer.js'
+import { isPublishedForFeed } from './visibility.mjs'
 
 const outputFolder = process.env.EXPORT ? 'out' : 'public'
 
@@ -38,7 +39,7 @@ const generateRss = (config, posts, page = 'feed.xml') => `
 `
 
 async function generateRSS(config, blogs, page = 'feed.xml') {
-  const publishPosts = sortPosts(blogs.filter((post) => post.draft !== true))
+  const publishPosts = sortPosts(blogs.filter((post) => isPublishedForFeed(post)))
   if (publishPosts.length > 0) {
     const rss = generateRss(config, publishPosts)
     writeFileSync(`./${outputFolder}/${page}`, rss)

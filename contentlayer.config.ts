@@ -23,11 +23,11 @@ import rehypeCitation from 'rehype-citation'
 import rehypePrismPlus from 'rehype-prism-plus'
 import rehypePresetMinify from 'rehype-preset-minify'
 import siteMetadata from './data/siteMetadata'
-import { allCoreContent, sortPosts } from 'pliny/utils/contentlayer.js'
+import { coreContent, sortPosts } from 'pliny/utils/contentlayer.js'
 import prettier from 'prettier'
+import { isVisible } from './scripts/visibility.mjs'
 
 const root = process.cwd()
-const isProduction = process.env.NODE_ENV === 'production'
 
 // heroicon mini link
 const icon = fromHtmlIsomorphic(
@@ -65,7 +65,7 @@ const computedFields: ComputedFields = {
 async function createTagCount(allBlogs) {
   const tagCount: Record<string, number> = {}
   allBlogs.forEach((file) => {
-    if (file.tags && (!isProduction || file.draft !== true)) {
+    if (file.tags && isVisible(file)) {
       file.tags.forEach((tag) => {
         const formattedTag = slug(tag)
         if (formattedTag in tagCount) {
@@ -85,10 +85,13 @@ function createSearchIndex(allBlogs, allTutorials: Array<Record<string, unknown>
     siteMetadata?.search?.provider === 'kbar' &&
     siteMetadata.search.kbarConfig.searchDocumentsPath
   ) {
+    const visibleBlogs = sortPosts(allBlogs)
+      .filter((b) => isVisible(b))
+      .map((b) => coreContent(b))
     const publishedTutorials = allTutorials
-      .filter((t) => !isProduction || t.draft !== true)
+      .filter((t) => isVisible(t))
       .map(({ body: _body, _raw, _id, ...rest }) => rest)
-    const searchDocs = [...allCoreContent(sortPosts(allBlogs)), ...publishedTutorials]
+    const searchDocs = [...visibleBlogs, ...publishedTutorials]
     writeFileSync(
       `public/${path.basename(siteMetadata.search.kbarConfig.searchDocumentsPath)}`,
       JSON.stringify(searchDocs)

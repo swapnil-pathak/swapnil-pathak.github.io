@@ -1,12 +1,15 @@
-import { sortPosts, allCoreContent } from 'pliny/utils/contentlayer'
+import { sortPosts } from 'pliny/utils/contentlayer'
 import { allBlogs, allTutorials, allAuthors } from 'contentlayer/generated'
+import { isVisible, visibleCoreContent } from 'app/content'
 import projectsData from '@/data/projectsData'
 import Main from './Main'
 
 export default async function Page() {
   const sortedPosts = sortPosts(allBlogs)
-  const posts = allCoreContent(sortedPosts)
-  const publishedTutorials = allTutorials.filter((t) => !t.draft).sort((a, b) => a.order - b.order)
+  const posts = visibleCoreContent(sortedPosts)
+  const publishedTutorials = allTutorials
+    .filter((t) => isVisible(t))
+    .sort((a, b) => a.order - b.order)
   const author = allAuthors.find((a) => a.slug === 'default')
 
   return (
