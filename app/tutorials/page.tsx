@@ -1,5 +1,5 @@
 import { allTutorials } from 'contentlayer/generated'
-import { isForcePublished, isVisible } from 'app/content'
+import { isVisible } from 'app/content'
 import Link from '@/components/Link'
 import { genPageMetadata } from 'app/seo'
 
@@ -89,7 +89,7 @@ export default function TutorialsPage() {
                         <span className="group-hover:text-primary-600 dark:group-hover:text-primary-400 text-sm font-medium text-gray-900 transition-colors dark:text-gray-100">
                           {lesson.title}
                         </span>
-                        {lesson.draft && !isForcePublished(lesson) && (
+                        {lesson.draft && (
                           <span className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[10px] text-gray-500 uppercase dark:bg-gray-800">
                             Draft
                           </span>

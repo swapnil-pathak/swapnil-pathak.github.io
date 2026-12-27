@@ -47,10 +47,6 @@ jobs:
         run: npm run build:static
         env:
           BASE_PATH: ${{ steps.configurepages.outputs.base_path }}
-          SHOW_DRAFTS: ${{ vars.SHOW_DRAFTS }}
-          PUBLISH_SLUGS: ${{ vars.PUBLISH_SLUGS }}
-          HIDE_SLUGS: ${{ vars.HIDE_SLUGS }}
-          PUBLISH_FLAGS_JSON: ${{ toJSON(vars) }}
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
