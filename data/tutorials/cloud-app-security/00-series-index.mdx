@@ -1,12 +1,13 @@
 ---
-title: 'Build It, Break It, Fix It: A Developer and Security Guide to Modern Cloud Apps'
-series: Cloud App Security
+title: 'Learn With Me: Authentication & Cloud Identity (Build It, Break It, Fix It)'
+series: Authentication & Cloud Identity
 seriesSlug: cloud-app-security
 chapter: Foundations
 order: 0
-level: Beginner
-summary: 'How authentication and authorization evolved, built and broken in free and local labs across 12 lessons.'
-date: '2027-01-04'
+level: Intermediate
+seriesLevel: 'Intermediate – Advanced'
+summary: 'Walk through 12 hands-on sessions with me — from corporate directories to AI agent OAuth — building each system, breaking it interactively, and understanding why every piece exists.'
+date: '2026-12-27'
 tier: free
 tags:
   - cloud-security
@@ -16,14 +17,22 @@ tags:
 draft: true
 ---
 
-Every article looks at one topic from two seats:
+If you have ever looked at a cloud architecture diagram full of SAML, OIDC, JWTs, PKCE, BFFs, mTLS, and IAM roles and thought *"why on earth are there twelve different ways to log in?"* — you are in the right place.
 
-- **Developer:** how do I implement this?
-- **Security:** how do I break it, detect it, and harden it?
+Instead of reading a dry specification, let's learn this **together**. In every session of this series, we will sit in two chairs:
 
-## The story in order
+1. **First, the builder's chair:** we wire up a small, real working version of the protocol step by step, explaining what every single command and line of code actually does.
+2. **Second, the attacker's chair:** we poke at it right in the browser sandbox (and in a local lab) to see *how* real breaches happen, then patch the exact line that broke.
 
-Each article starts with what came before, why it fell short, and what that led to.
+<PlainEnglishExplainer
+  title="Why so many auth protocols exist"
+  analogy="Think of building security in a big city. A house key works for your front door, an office badge works inside one company building, a passport proves who you are across countries, and a hotel keycard only opens Room 412 until noon. Cloud authentication evolved the same way: each protocol was invented because the previous one broke down in a new environment."
+  takeaway="Nothing here is random jargon — every protocol in these 12 sessions is a direct response to a limitation in the one before it."
+/>
+
+## How the story unfolds
+
+We start with humans logging into corporate apps, move to internet-scale federation and phishing-resistant passkeys, switch to machines talking to machines, and finish with API authorization and AI agents.
 
 ```mermaid
 flowchart TD
@@ -40,26 +49,30 @@ flowchart TD
     J --> K
 ```
 
-The order follows problem and response, not strict dates. Several of these grew in parallel, and most are still in use.
+Not sure where to jump in? Try the interactive picker below to match a real scenario to the session that teaches it.
 
-| Part | Article |
-|---|---|
-| 1 | [LDAP and Kerberos](/tutorials/cloud-app-security/01-ldap-kerberos) |
-| 2 | [SAML](/tutorials/cloud-app-security/02-saml) |
-| 3 | [OIDC](/tutorials/cloud-app-security/03-oidc) |
-| 4 | [JWT](/tutorials/cloud-app-security/04-jwt) |
-| 5 | [Sessions and BFF](/tutorials/cloud-app-security/05-sessions-bff) |
-| 6 | [Passkeys](/tutorials/cloud-app-security/06-passkeys) |
-| 7 | [API keys and HMAC](/tutorials/cloud-app-security/07-api-keys-hmac) |
-| 8 | [mTLS](/tutorials/cloud-app-security/08-mtls-workload) |
-| 9 | [AWS IAM](/tutorials/cloud-app-security/09-aws-iam) |
-| 10 | [OAuth for services and devices](/tutorials/cloud-app-security/10-oauth-services-devices) |
-| 11 | [API authorization](/tutorials/cloud-app-security/11-api-authorization) |
-| 12 | [AI agent auth](/tutorials/cloud-app-security/12-ai-agent-auth) |
+<SecuritySandbox mode="protocol-picker" />
 
-**Planned next:** secrets management, supply chain security, logging and incident response.
+## All 12 hands-on sessions
 
-## Lab architecture
+| Session | Topic | What we build and break together |
+|---|---|---|
+| 1 | [LDAP and Kerberos](/tutorials/cloud-app-security/01-ldap-kerberos) | A local directory login + Kerberos realm, then break it with LDAP wildcard injection |
+| 2 | [SAML 2.0 Single Sign-On](/tutorials/cloud-app-security/02-saml) | A Keycloak SAML service provider, then break a weak XML verifier with Signature Wrapping |
+| 3 | [OpenID Connect (OIDC)](/tutorials/cloud-app-security/03-oidc) | Cognito login with PKCE, then leak auth codes via weak `redirect_uri` matching |
+| 4 | [JSON Web Tokens (JWT)](/tutorials/cloud-app-security/04-jwt) | A Lambda JWT verifier, then forge admin tokens with `alg: none` and RS256→HS256 confusion |
+| 5 | [Sessions & the BFF](/tutorials/cloud-app-security/05-sessions-bff) | A Backend-for-Frontend server, then hijack a session with session fixation |
+| 6 | [Passkeys & WebAuthn](/tutorials/cloud-app-security/06-passkeys) | A real localhost passkey app, then attack the account enrollment flow around it |
+| 7 | [API Keys & HMAC Signing](/tutorials/cloud-app-security/07-api-keys-hmac) | A tamper-proof HMAC server, then replay and redirect requests on a body-only signer |
+| 8 | [mTLS & Workload Identity](/tutorials/cloud-app-security/08-mtls-workload) | Our own lab CA + mutual TLS server, then impersonate a service when verification is off |
+| 9 | [AWS IAM & OIDC CI/CD](/tutorials/cloud-app-security/09-aws-iam) | Least-privilege Lambda IAM + keyless GitHub Actions, then escalate via `CreatePolicyVersion` |
+| 10 | [OAuth for Services & Devices](/tutorials/cloud-app-security/10-oauth-services-devices) | Client credentials + TV/CLI device flow, then reproduce device-code phishing |
+| 11 | [API Authorization (BOLA)](/tutorials/cloud-app-security/11-api-authorization) | DynamoDB per-user notes API, then read another user's record with a valid token |
+| 12 | [AI Agent Auth & MCP](/tutorials/cloud-app-security/12-ai-agent-auth) | Audience-bound scoped tool auth, then trigger prompt injection and block it with code |
+
+## What we're building across the cloud labs
+
+Several sessions build on top of one small serverless lab so you see how Cognito, Lambda, DynamoDB, and GitHub Actions fit together in one system:
 
 ```mermaid
 flowchart LR
@@ -67,42 +80,18 @@ flowchart LR
     C -->|2. Tokens| U
     U -->|3. Bearer access token| L[Lambda Function URL]
     L -->|4. Verify with JWKS| C
-    L -->|5. IAM role| D[(DynamoDB)]
+    L -->|5. IAM role| D[("DynamoDB")]
     G[GitHub Actions] -->|OIDC| S[AWS STS]
 ```
 
-## Prerequisites
+## Getting your laptop ready (optional — every session also runs in the browser)
 
-- An AWS account used only for labs
-- AWS CLI v2, a recent AWS SAM CLI, Node.js 24
-- Docker (Parts 1, 2 and 10) and OpenSSL (Parts 7 and 8)
-- Optional: Burp Suite Community, Python 3
+Every single session includes an **in-browser interactive sandbox** so you can experiment right here on the page without installing anything. When you want to run the full local and AWS labs alongside me, here is what you will use:
 
-## Cost
+- **Node.js 24** for the local servers and scripts
+- **Docker** for the local OpenLDAP and Keycloak containers (Sessions 1, 2, and 10)
+- **OpenSSL** for generating certificates and HMAC secrets (Sessions 7 and 8)
+- **A disposable AWS lab account + AWS CLI v2 + SAM CLI** for the cloud labs (Sessions 3, 4, 9, and 11). New AWS accounts include credits and always-free monthly allowances for Cognito, Lambda, and DynamoDB, but supporting services like CloudWatch Logs or S3 can incur tiny charges — set a budget alert and tear down the stack when you finish.
+- **Rules of engagement:** only run attacks against code and accounts you own or have written permission to test.
 
-New AWS accounts get up to \$200 in credits, and the Free plan closes after six months or when the credits run out. Lambda, DynamoDB and Cognito also have always-free monthly allowances (Cognito: 10,000 monthly active users on Lite or Essentials). Supporting services such as S3 and CloudWatch Logs can consume credits or bill small amounts, so set a budget alert and delete the stack when you finish. Check current pricing before publishing or deploying.
-
-## Rules of engagement
-
-Run every attack only against code and accounts you own, or have written permission to test. Follow the AWS penetration testing policy.
-
-## Which one do I use?
-
-| Need | Use |
-|---|---|
-| Internal legacy app checking a directory | LDAPS |
-| Windows domain single sign-on | Kerberos |
-| Enterprise SSO into SaaS that requires it | SAML 2.0 |
-| New web or mobile login | OIDC |
-| Delegated API access | OAuth 2.0 |
-| Workload to cloud | IAM roles and federation |
-| Phishing-resistant sign-in | Passkeys |
-
-```mermaid
-flowchart TD
-    Q{What needs access?} -->|A person| P{Partner requires SAML?}
-    Q -->|An app for a user| O[OAuth 2.0]
-    Q -->|A workload| R[IAM role / federation]
-    P -->|Yes| S[SAML]
-    P -->|No| C[OIDC]
-```
+Ready? Let's start at the beginning: **[Session 1: LDAP and Kerberos](/tutorials/cloud-app-security/01-ldap-kerberos)**.

@@ -1,6 +1,8 @@
 import { ReactNode } from 'react'
 import type { Tutorial } from 'contentlayer/generated'
 import Link from '@/components/Link'
+import Tag from '@/components/Tag'
+import { DifficultyBadge, getSeriesDifficulty } from '@/components/DifficultyBadge'
 import ScrollTopAndComment from '@/components/ScrollTopAndComment'
 import { formatDate } from 'pliny/utils/formatDate'
 import siteMetadata from '@/data/siteMetadata'
@@ -21,6 +23,7 @@ interface Props {
 
 export default function TutorialLayout({ tutorial, seriesLessons, prev, next, children }: Props) {
   const toc = (tutorial.toc as TocItem[] | undefined)?.filter((item) => item.depth <= 3) || []
+  const seriesLevel = getSeriesDifficulty(seriesLessons)
 
   return (
     <div className="pt-8 pb-12">
@@ -32,7 +35,7 @@ export default function TutorialLayout({ tutorial, seriesLessons, prev, next, ch
         className="mb-6 flex items-center gap-2 font-mono text-xs text-gray-500 dark:text-gray-400"
       >
         <Link href="/tutorials" className="hover:text-primary-600 dark:hover:text-primary-400">
-          Tutorials
+          Learn With Me
         </Link>
         <span>/</span>
         <span className="text-gray-700 dark:text-gray-300">{tutorial.series}</span>
@@ -42,16 +45,19 @@ export default function TutorialLayout({ tutorial, seriesLessons, prev, next, ch
         {/* Left Sidebar: Series Chapter Navigation */}
         <aside className="lg:col-span-3">
           <div className="rounded-xl border border-gray-200 bg-white p-4 lg:sticky lg:top-24 dark:border-gray-800 dark:bg-gray-900/60">
-            <div className="mb-3 border-b border-gray-100 pb-3 dark:border-gray-800">
+            <div className="mb-3 space-y-1.5 border-b border-gray-100 pb-3 dark:border-gray-800">
               <div className="text-primary-700 dark:text-primary-400 font-mono text-[11px] font-medium tracking-wider uppercase">
-                Series
+                Learn With Me
               </div>
-              <div className="mt-0.5 text-sm font-bold text-gray-900 dark:text-gray-100">
+              <div className="text-sm font-bold text-gray-900 dark:text-gray-100">
                 {tutorial.series}
+              </div>
+              <div className="pt-0.5">
+                <DifficultyBadge level={seriesLevel} prefix="Series" size="xs" />
               </div>
             </div>
             <ol className="space-y-1">
-              {seriesLessons.map((lesson, idx) => {
+              {seriesLessons.map((lesson) => {
                 const isCurrent = lesson.slug === tutorial.slug
                 return (
                   <li key={lesson.slug}>
@@ -65,9 +71,16 @@ export default function TutorialLayout({ tutorial, seriesLessons, prev, next, ch
                       }`}
                     >
                       <span className="mt-0.5 font-mono text-xs text-gray-400 dark:text-gray-500">
-                        {String(idx + 1).padStart(2, '0')}
+                        {String(lesson.order).padStart(2, '0')}
                       </span>
-                      <span className="leading-snug">{lesson.title}</span>
+                      <span className="flex flex-1 flex-col gap-1 leading-snug">
+                        <span>{lesson.title}</span>
+                        {lesson.level && (
+                          <span className="font-mono text-[10px] font-normal text-gray-400 dark:text-gray-500">
+                            {lesson.level}
+                          </span>
+                        )}
+                      </span>
                     </Link>
                   </li>
                 )
@@ -105,11 +118,8 @@ export default function TutorialLayout({ tutorial, seriesLessons, prev, next, ch
                   {tutorial.chapter}
                 </span>
               )}
-              {tutorial.level && (
-                <span className="bg-primary-50 text-primary-800 dark:bg-primary-950/70 dark:text-primary-300 rounded-md px-2 py-0.5">
-                  {tutorial.level}
-                </span>
-              )}
+              <DifficultyBadge level={tutorial.level} prefix="Article" />
+              <DifficultyBadge level={seriesLevel} prefix="Series" />
               {tutorial.tier === 'pro' && (
                 <span className="rounded-md bg-amber-100 px-2 py-0.5 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
                   Pro Course
@@ -136,13 +146,20 @@ export default function TutorialLayout({ tutorial, seriesLessons, prev, next, ch
                 {tutorial.summary}
               </p>
             )}
+            {tutorial.tags && tutorial.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {tutorial.tags.map((tag) => (
+                  <Tag key={tag} text={tag} />
+                ))}
+              </div>
+            )}
           </header>
 
           <div className="prose dark:prose-invert max-w-none pt-8 pb-10">{children}</div>
 
-          {/* Previous / Next Lesson Navigation */}
+          {/* Previous / Next Session Navigation */}
           <nav
-            aria-label="Lesson pagination"
+            aria-label="Session pagination"
             className="grid grid-cols-1 gap-4 border-t border-gray-200 pt-8 sm:grid-cols-2 dark:border-gray-800"
           >
             <div>
@@ -152,7 +169,7 @@ export default function TutorialLayout({ tutorial, seriesLessons, prev, next, ch
                   className="group hover:border-primary-500/60 dark:hover:border-primary-400/60 flex flex-col rounded-xl border border-gray-200 bg-white p-4 transition-colors dark:border-gray-800 dark:bg-gray-900/60"
                 >
                   <span className="font-mono text-xs text-gray-500 dark:text-gray-400">
-                    &larr; Previous Lesson
+                    &larr; Previous Session
                   </span>
                   <span className="group-hover:text-primary-600 dark:group-hover:text-primary-400 mt-1 text-sm font-semibold text-gray-900 dark:text-gray-100">
                     {prev.title}
@@ -167,7 +184,7 @@ export default function TutorialLayout({ tutorial, seriesLessons, prev, next, ch
                   className="group hover:border-primary-500/60 dark:hover:border-primary-400/60 flex flex-col rounded-xl border border-gray-200 bg-white p-4 transition-colors dark:border-gray-800 dark:bg-gray-900/60"
                 >
                   <span className="font-mono text-xs text-gray-500 dark:text-gray-400">
-                    Next Lesson &rarr;
+                    Next Session &rarr;
                   </span>
                   <span className="group-hover:text-primary-600 dark:group-hover:text-primary-400 mt-1 text-sm font-semibold text-gray-900 dark:text-gray-100">
                     {next.title}

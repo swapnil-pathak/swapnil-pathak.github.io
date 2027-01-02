@@ -28,5 +28,10 @@
   "rop": 1,
   "binary-exploitation": 1,
   "unrealircd": 1,
-  "suid": 1
+  "suid": 1,
+  "tutorial": 1,
+  "enumeration": 1,
+  "masscan": 1,
+  "nmap": 1,
+  "reconnaissance": 1
 }

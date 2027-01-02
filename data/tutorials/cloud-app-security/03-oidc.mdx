@@ -1,12 +1,12 @@
 ---
 title: 'Signing In with OpenID Connect (OIDC)'
-series: Cloud App Security
+series: Authentication & Cloud Identity
 seriesSlug: cloud-app-security
 chapter: Federation and tokens
 order: 3
 level: Intermediate
-summary: 'Sign users in with OIDC and PKCE, then test redirect URI and code attacks.'
-date: '2027-01-18'
+summary: 'Build a real OIDC + PKCE login with Amazon Cognito step by step, and test how weak redirect URI matching leaks auth codes.'
+date: '2026-12-27'
 tier: free
 tags:
   - authentication
@@ -17,66 +17,98 @@ tags:
 draft: true
 ---
 
-## Background: how we got here
+In Session 2, SAML solved browser SSO between companies — so why did the industry invent OAuth 2.0 and OpenID Connect (OIDC) right after it?
 
-**What came before:** SAML solved browser single sign-on between organizations.
+<EvolutionBridge
+  previous="SAML 2.0 & raw OAuth 2.0"
+  current="OpenID Connect (OIDC)"
+  next="JWT verification"
+  securityGap="Before OAuth 2.0, apps asked users for their actual Gmail or GitHub password just to read contacts or repos. Then early 'Log in with OAuth' hacks had no standard ID token naming the intended app — so a token stolen from App A could be replayed to log into App B (the confused deputy problem)."
+  devReality="Parsing signed XML assertions in mobile apps, single-page apps, and REST APIs was brittle, verbose, and error-prone. Developers wanted lightweight JSON over HTTP with a single /.well-known discovery URL."
+  whatChanges="OAuth 2.0 introduced scoped, revocable API access tokens, and OIDC layered a standardized signed ID token (plus PKCE, state, and nonce) right on top so modern web and mobile apps get safe login in JSON."
+  stillOpen="OIDC hands your app signed tokens — which shifts the security burden onto every backend API that has to verify those tokens without falling for signature or algorithm bugs."
+/>
 
-**Why it wasn't enough:**
+<PlainEnglishExplainer
+  title="Explain it simply: OAuth 2.0 vs. OIDC (and why PKCE exists)"
+  analogy="Imagine handing a valet your car's valet key — it starts the engine and opens the driver's door, but won't open the glovebox or trunk. That's OAuth 2.0 (limited authorization, not identity). OIDC adds a driver's license alongside the valet key (an ID token) so the app actually knows who you are. And PKCE? It's a secret claim ticket you generate before starting login so nobody who intercepts your callback code can redeem it."
+  takeaway="OAuth 2.0 answers 'what can this app access?'; OIDC adds 'who just signed in?' using JSON tokens, PKCE, state, and nonce."
+/>
 
-- Mobile and single-page apps struggle with signed XML.
-- Users wanted apps to read their data **without sharing a password**. **OAuth 2.0** solved that with limited access tokens.
-- OAuth says what an app may *do*, not who the user *is*. Homegrown "log in with" schemes were inconsistent, and some accepted tokens issued to a different app.
-
-**What this adds:** **OIDC** is a standard identity layer on OAuth 2.0: an ID token naming its intended app, discovery and published keys.
-
-**What it leaves open:** it hands you tokens. You still have to verify them correctly and store them safely.
-
-```mermaid
-flowchart TD
-    N0["SAML"] --> N1["OAuth 2.0"] --> N2["OIDC"] --> N3["JWT verification"]
-    style N2 stroke-width:4px
-```
-
-## The basics
-
-**OAuth 2.0** is about *authorization*: letting an app call an API on a user's behalf. **OIDC** adds *authentication* on top: proof of who signed in.
-
-| Term | Meaning |
-|---|---|
-| Identity provider (IdP) | Authenticates the user (here, Amazon Cognito) |
-| Client / relying party | Your app |
-| Resource server | Your API |
-| ID token | Tells the **client** who the user is |
-| Access token | Lets the client call the **API** |
-| Refresh token | Gets new tokens without another login |
-
-### Authorization Code flow with PKCE
+## Authorization Code + PKCE (diagram + interactive walkthrough)
 
 ```mermaid
 sequenceDiagram
     participant B as Browser
-    participant A as App
-    participant I as IdP
-    A->>B: Redirect with state, nonce, code_challenge
-    B->>I: Log in
-    I->>B: Redirect back with code and state
-    B->>A: code and state
-    A->>I: code and code_verifier
-    I->>A: ID, access and refresh tokens
+    participant A as Your App
+    participant I as Cognito (IdP)
+    A->>A: Generate verifier, challenge = SHA256(verifier), state, nonce
+    A-->>B: 1. Redirect with code_challenge, state, nonce
+    B->>I: 2. User logs in on Cognito UI
+    I-->>B: 3. Redirect /callback?code=...&state=...
+    B->>A: 4. Deliver code + state
+    A->>I: 5. Back-channel POST /oauth2/token (code + raw verifier)
+    I-->>A: 6. Verify SHA256(verifier) & return ID + Access + Refresh tokens
 ```
 
-Each value blocks a specific attack:
+Click through each hop below to see what `state`, `nonce`, and `PKCE` each protect:
 
-- `state` ties the response to the request you started (login CSRF).
-- `nonce` ties the ID token to this login (token replay).
-- **PKCE** makes a stolen code useless without the verifier.
-- **Exact redirect URI matching** stops codes being sent to an attacker.
+<FlowExplorer
+  title="Authorization Code flow with PKCE"
+  steps={[
+    {
+      title: 'Generate secrets locally',
+      from: 'Your App',
+      to: 'Local memory / session',
+      payload: 'verifier = random(), challenge = BASE64URL(SHA256(verifier)), state = random(), nonce = random()',
+      detail: 'Before redirecting the user, your app invents three random values: a PKCE verifier (kept secret), a state value (stops login CSRF), and a nonce (binds the final ID token to this exact login).',
+    },
+    {
+      title: 'Redirect to Cognito',
+      from: 'Your App',
+      to: 'Browser → Cognito',
+      payload: 'GET /oauth2/authorize?response_type=code&code_challenge=...&code_challenge_method=S256&state=...&nonce=...&redirect_uri=http://localhost:3000/callback',
+      detail: 'Notice we send only the SHA-256 hash (code_challenge), never the raw code_verifier. Even if someone sees the browser URL, they cannot reverse the hash.',
+      attackNote: 'If the IdP uses loose redirect_uri matching (like startsWith), an attacker can rewrite redirect_uri to their own domain and receive the callback code instead of you!',
+    },
+    {
+      title: 'User signs in',
+      from: 'Browser',
+      to: 'Cognito',
+      payload: 'User enters email + password on Cognito Hosted UI',
+      detail: 'Your app never sees the user’s password. Cognito verifies credentials and prepares a short-lived, single-use authorization code.',
+    },
+    {
+      title: 'Callback with code & state',
+      from: 'Cognito',
+      to: 'Browser → Your App (/callback)',
+      payload: 'GET /callback?code=8f3a...&state=<same-random-state>',
+      detail: 'Cognito sends a temporary code — NOT the tokens — through the browser address bar. Your app first checks that state matches what it stored.',
+      attackNote: 'If an attacker steals this code (via browser history, logs, or a rogue app), they still cannot use it without the matching code_verifier.',
+    },
+    {
+      title: 'Back-channel token swap',
+      from: 'Your App',
+      to: 'Cognito (/oauth2/token)',
+      payload: 'POST /oauth2/token  grant_type=authorization_code&code=8f3a...&code_verifier=<secret>',
+      detail: 'Your app sends the code plus the original code_verifier directly to Cognito. Cognito hashes the verifier, confirms it matches the earlier code_challenge, and returns your ID, access, and refresh tokens.',
+    },
+  ]}
+/>
 
-The implicit and password grants are outdated. See RFC 9700, the OAuth 2.0 Security Best Current Practice.
+## Hands-on: let's build OIDC + PKCE with Amazon Cognito
 
-## Developer: build it
+We will deploy a minimal Cognito User Pool with AWS SAM (which we'll also reuse in Sessions 4, 5, 9, and 11), then run a small Node.js client to sign in.
 
-### 1. Infrastructure (`template.yaml`)
+<LabStep
+  id="part3-sam-template"
+  step={1}
+  title="Define the Cognito User Pool in template.yaml"
+  why="This CloudFormation/SAM template turns on good defaults from day one: no open self-sign-up, exact callback URL, authorization code flow only (no legacy implicit grant), token revocation enabled, and short 15-minute access/ID token lifetimes."
+  expect="sam deploy finishes and prints two outputs: UserPoolId and ClientId. Keep both handy for the next step."
+>
+
+Create `template.yaml`:
 
 ```yaml
 AWSTemplateFormatVersion: '2010-09-09'
@@ -89,7 +121,7 @@ Resources:
       UserPoolTier: ESSENTIALS
       UsernameAttributes: [email]
       AdminCreateUserConfig:
-        AllowAdminCreateUserOnly: true   # no open self sign-up
+        AllowAdminCreateUserOnly: true   # Blocks strangers from creating accounts
       Policies:
         PasswordPolicy:
           MinimumLength: 12
@@ -105,9 +137,9 @@ Resources:
     Type: AWS::Cognito::UserPoolClient
     Properties:
       UserPoolId: !Ref UserPool
-      GenerateSecret: false              # public client, so use PKCE
+      GenerateSecret: false              # Public client -> we enforce PKCE
       AllowedOAuthFlowsUserPoolClient: true
-      AllowedOAuthFlows: [code]
+      AllowedOAuthFlows: [code]          # Authorization Code only (never implicit)
       AllowedOAuthScopes: [openid, email]
       SupportedIdentityProviders: [COGNITO]
       CallbackURLs: ['http://localhost:3000/callback']
@@ -126,10 +158,11 @@ Outputs:
     Value: !Ref AppClient
 ```
 
+Deploy it and create a test user `alice@example.com`:
+
 ```bash
 sam deploy --guided --stack-name auth-lab
 
-# Create a test user (use your own password)
 export POOL=<UserPoolId>
 aws cognito-idp admin-create-user --user-pool-id $POOL \
   --username alice@example.com --message-action SUPPRESS
@@ -137,26 +170,41 @@ aws cognito-idp admin-set-user-password --user-pool-id $POOL \
   --username alice@example.com --password '<LongPassword1!>' --permanent
 ```
 
-### 2. Login client (`login.mjs`)
+</LabStep>
+
+<LabStep
+  id="part3-login-client"
+  step={2}
+  title="Write login.mjs using openid-client v6"
+  why="openid-client handles OIDC discovery (.well-known/openid-configuration), PKCE hashing, state/nonce verification, and ID token signature validation automatically so you never hand-roll cryptography."
+  expect="The script prints an Open: URL. Paste it in your browser, sign in as alice@example.com, and your terminal prints User: <sub-uuid> along with ACCESS_TOKEN=... (we'll use that token in Session 4)."
+>
+
+Install `openid-client@6`:
 
 ```bash
 npm init -y && npm install openid-client@6
 export ISSUER=https://cognito-idp.<region>.amazonaws.com/$POOL
 export CLIENT_ID=<ClientId>
-node login.mjs
 ```
+
+Save `login.mjs`:
 
 ```js
 import http from 'node:http';
 import * as client from 'openid-client';
 
+// 1. Fetch Cognito's OIDC discovery document (endpoints + JWKS key URL)
 const config = await client.discovery(
-  new URL(process.env.ISSUER), process.env.CLIENT_ID, undefined, client.None());
+  new URL(process.env.ISSUER), process.env.CLIENT_ID, undefined, client.None()
+);
 
+// 2. Generate single-use PKCE verifier, CSRF state, and ID-token nonce
 const verifier = client.randomPKCECodeVerifier();
 const state = client.randomState();
 const nonce = client.randomNonce();
 
+// 3. Build the authorize URL with the S256 hash of our verifier
 const authUrl = client.buildAuthorizationUrl(config, {
   redirect_uri: 'http://localhost:3000/callback',
   scope: 'openid email',
@@ -166,6 +214,7 @@ const authUrl = client.buildAuthorizationUrl(config, {
   nonce,
 });
 
+// 4. Listen on /callback, swap the code for tokens, and verify state + nonce + signature
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost:3000');
   if (url.pathname !== '/callback') return res.writeHead(404).end();
@@ -176,7 +225,7 @@ http.createServer(async (req, res) => {
       expectedNonce: nonce,
     });
     console.log('User:', tokens.claims().sub);
-    console.log('ACCESS_TOKEN=' + tokens.access_token); // lab only, never log tokens
+    console.log('ACCESS_TOKEN=' + tokens.access_token); // lab only — never log tokens in prod
     res.end('Signed in. You can close this tab.');
   } catch (err) {
     console.error(err.message);
@@ -185,47 +234,29 @@ http.createServer(async (req, res) => {
 }).listen(3000, '127.0.0.1', () => console.log('Open:', authUrl.href));
 ```
 
-The library validates the callback and ID token claims. Don't hand-roll this in production.
+Run it:
 
-In a real web app, keep tokens on the server and give the browser an `HttpOnly`, `Secure`, `SameSite` session cookie (the Backend-for-Frontend pattern).
-
-## Security: break it
-
-### Exploit it: weak redirect URI matching (local)
-A toy authorization server that checks only the start of the URI.
-
-`redirect.mjs`:
-
-```js
-const registered = 'https://app.example.com';
-const weak = (uri) => uri.startsWith(registered);
-const strict = (uri) => uri === `${registered}/callback`;
-
-const evil = 'https://app.example.com.evil.test/callback';
-for (const [name, allowed] of Object.entries({ weak, strict })) {
-  console.log(name, allowed(evil)
-    ? `sends ${new URL(evil).host} the authorization code`
-    : 'rejects the request');
-}
+```bash
+node login.mjs
 ```
 
-The attacker sends the victim a genuine login link with their own `redirect_uri`. With weak matching, the code lands on the attacker's host.
+</LabStep>
 
-**Mitigate:** register full redirect URIs and compare them exactly, with no wildcards. PKCE limits the damage of a stolen code, but not when the attacker started the flow and holds the verifier.
+## Hands-on: now let's break it (redirect URI hijacking & code replay)
 
+One of the easiest OAuth misconfigurations to miss is registering a wildcard or checking `redirect_uri.startsWith(registered)`. Test it right here in the browser first!
 
-| Test | How | Secure result |
-|---|---|---|
-| Redirect URI manipulation | Change `redirect_uri` to another host, path or subdomain | IdP shows an error and does not redirect |
-| Missing PKCE | Remove `code_challenge` | Request rejected, or your policy requires it elsewhere |
-| Wrong verifier | Exchange a code with a different `code_verifier` | `invalid_grant` |
-| State tampering | Edit `state` on the callback | App rejects the login |
-| Code replay | Exchange the same code twice | Second attempt fails |
-| Open sign-up | Call `aws cognito-idp sign-up` with the client ID | `NotAuthorizedException` |
+<SecuritySandbox mode="redirect-uri" />
 
-**Important finding to verify:** an IdP may *support* PKCE without *requiring* it. Remove the challenge and see what your pool does. A public client must always send it, and you should record the result as a risk if the server accepts requests without it.
+<LabStep
+  id="part3-test-replay"
+  step={3}
+  title="Try replaying a code or sending the wrong PKCE verifier against Cognito"
+  why="Seeing the real authorization server reject a bad code_verifier and a replayed code proves your PKCE protection is actually enforced — not just assumed. Also test removing code_challenge from the login URL to check whether your IdP requires PKCE or merely supports it."
+  expect="Sending a wrong verifier returns invalid_grant. Replaying an already-used code also fails with invalid_grant."
+>
 
-Manual code exchange for the replay and verifier tests (get a fresh code by stopping the app and copying it from the browser address bar):
+Stop `login.mjs` right before clicking sign-in so the browser stops on `/callback?code=...`, copy the `code`, and test manual exchange with `curl`:
 
 ```bash
 curl -s -X POST \
@@ -234,28 +265,38 @@ curl -s -X POST \
   -d client_id=$CLIENT_ID \
   --data-urlencode redirect_uri=http://localhost:3000/callback \
   -d code=<code> \
-  -d code_verifier=<verifier>
+  -d code_verifier=wrong-verifier
 ```
 
-To see the verifier in your lab, print it from `login.mjs`.
+</LabStep>
 
-### Tools
+<SystemDesignCard
+  title="System design: when OIDC + PKCE is the right default"
+  statefulness="Short-lived login state (PKCE/state/nonce) -> tokens"
+  latency="One IdP redirect + one back-channel token swap at login"
+  bestFit="Modern web apps, SPAs, mobile apps, and APIs"
+  useWhen={[
+    "You are building any new consumer or B2B web/mobile application that needs user login.",
+    "You want standard discovery (/.well-known), JSON tokens, and easy integration with managed IdPs (Cognito, Auth0, Entra ID, Keycloak).",
+    "Your app also needs scoped OAuth 2.0 access tokens to call backend or third-party APIs.",
+  ]}
+  avoidWhen={[
+    "An enterprise customer strictly mandates SAML 2.0 (bridge SAML into OIDC via Cognito or your IdP instead).",
+    "Two headless backend services are talking with no user involved (use IAM roles, mTLS, or OAuth Client Credentials).",
+    "You are tempted to use legacy Implicit or Resource Owner Password grants — both are deprecated by RFC 9700.",
+  ]}
+  scalingNote="Offloading login, MFA, and password storage to an OIDC IdP scales cleanly to millions of users without adding password-hashing CPU load to your app servers — pair it with a BFF (Session 5) so browsers never hold raw tokens."
+/>
 
-- **Burp Suite**: intercept and edit authorization and token requests.
-- **OWASP ZAP**: free proxy and scanner.
-- **Browser DevTools**: inspect redirects, cookies and storage.
-- **AWS CloudTrail**: review Cognito API activity.
+<SpotTheBug
+  question="A developer says: 'We turned on PKCE, so we can safely allow wildcard redirect URIs like https://app.example.com*.' What is wrong with that?"
+  options={[
+    "Nothing — PKCE completely prevents all redirect URI attacks.",
+    "PKCE stops an attacker who steals someone else's code, but if the attacker starts the login flow themselves (holding their own code_verifier) or redirects to an open redirect, weak redirect URI matching still lets them capture a code for a victim's login.",
+    "Wildcards only work with SAML, not OAuth 2.0.",
+  ]}
+  correctIndex={1}
+  explanation="Exact redirect URI matching and PKCE solve different problems. A startsWith() check even matches https://app.example.com.evil.test — always register exact full callback URLs with no wildcards."
+/>
 
-## Hardening checklist
-
-- [ ] Authorization Code flow with PKCE (S256)
-- [ ] Exact redirect URIs, no production `localhost`
-- [ ] `state` and `nonce` validated
-- [ ] Self sign-up disabled unless you need it
-- [ ] MFA or passkeys enabled for real users
-- [ ] Short token lifetimes and refresh token rotation
-- [ ] No tokens in URLs, logs or `localStorage`
-
----
-
-**Next:** [Part 4: JWT](/tutorials/cloud-app-security/04-jwt)
+**Why we aren't done yet:** Cognito just handed us shiny JSON Web Tokens (JWTs). Now our backend API has to verify them — and trusting the wrong field inside a JWT lets an attacker mint their own `admin` tokens out of thin air. Let's break JWT verification next!

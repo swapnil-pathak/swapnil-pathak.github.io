@@ -175,19 +175,11 @@ The base64 decoded value shows us that the password is `{crypt}` hashed and `$6$
 
 ## HTTP service
 
-Looking at the website and kind of just clicking on tabs shows us this.
+Looking at the website and clicking through the tabs (`index`, `info`, `stats`, and `user`):
 
-![port80-index](/static/images/HTB_images/machines/lightweight/index.PNG)
-
-![port80-info](/static/images/HTB_images/machines/lightweight/info.PNG)
-
-Looks like we cannot use and directory listing tools with this box.
-
-![port80-stats](/static/images/HTB_images/machines/lightweight/stats.PNG)
-
-The list of banned IPs does not show a list (I was expecting a list!).
-
-![port80-user](/static/images/HTB_images/machines/lightweight/user.PNG)
+- The **info** page warns that directory-listing tools get automatically banned, so we cannot run noisy fuzzers against this box.
+- The **stats** page shows the list of banned IPs—which is empty at first (I was expecting a list!).
+- The **user** page explains that SSH access is automatically created for your VPN IP right off the bat, using your IP as both the username and password.
 
 There we have it, ssh access right off the bat. So lets login using our IP as the username and password.
 

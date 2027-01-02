@@ -1,12 +1,12 @@
 ---
 title: 'Passkeys and WebAuthn'
-series: Cloud App Security
+series: Authentication & Cloud Identity
 seriesSlug: cloud-app-security
 chapter: Protecting the login
 order: 6
 level: Intermediate
-summary: 'Implement passkeys and attack the enrollment path around them.'
-date: '2027-02-08'
+summary: 'Understand why passwords and OTP codes fail against real-time phishing, build a working localhost passkey app, and attack its enrollment path.'
+date: '2026-12-27'
 tier: free
 tags:
   - authentication
@@ -17,56 +17,107 @@ tags:
 draft: true
 ---
 
-## Background: how we got here
+In Session 5, our Backend-for-Frontend locked down tokens after login. Yet the single biggest way real companies still get breached is **phishing the login itself**. Even SMS and authenticator-app 6-digit codes can be relayed in real time by an adversary-in-the-middle (AiTM) proxy sitting between the user and the real login page.
 
-**What came before:** federation reduced the number of passwords, and the BFF protected tokens after login.
+<EvolutionBridge
+  previous="Passwords + SMS / TOTP MFA"
+  current="Passkeys & WebAuthn"
+  next="API keys & HMAC"
+  securityGap="Passwords and 6-digit OTPs are shared secrets that a user types into whatever page looks convincing. Modern phishing kits proxy the real site live, capture the password, relay the OTP in milliseconds, and walk away with a valid authenticated session cookie."
+  devReality="Hardware security keys (FIDO2 USB sticks) solved phishing years ago, but mailing physical keys to millions of users and dealing with lost-key support tickets made rollout painful."
+  whatChanges="Passkeys build WebAuthn public-key cryptography right into phones and laptops (synced via iCloud/Google/password managers or kept device-bound). The browser cryptographically binds every login signature to the real domain name — so a fake domain literally cannot receive a valid signature."
+  stillOpen="Passkeys prove a human is touching a sensor on a browser — they do not work for headless scripts, webhooks, or backend microservices talking to each other at 3 AM."
+/>
 
-**Why it wasn't enough:**
+<PlainEnglishExplainer
+  title="Explain it simply: why a passkey cannot be phished"
+  analogy="A password is like a secret phrase you shout across a counter — if an impostor opens a fake booth across the street, you might shout your phrase to them too. A passkey is like a smart badge that checks the exact street address of the building before it unlocks: even if a fake booth looks identical inside, the badge sees the wrong address on the door and refuses to buzz."
+  takeaway="Passkeys never send a shared secret; your device signs a one-time server challenge bound to the exact browser origin (RP ID), making fake login sites useless."
+/>
 
-- The login page itself can still be imitated.
-- SMS and TOTP codes can be relayed in real time, and users approve push prompts they didn't start.
-- Security keys are strong but are extra hardware.
-
-**What this adds:** **passkeys**: a key pair bound to your site, so there is no shared secret to type into a fake page. They can be synced or device-bound.
-
-**What it leaves open:** they authenticate *people*. Scripts and services have nobody to touch a sensor.
-
-```mermaid
-flowchart TD
-    N0["Passwords and codes"] --> N1["Passkeys"] --> N2["API keys"]
-    style N1 stroke-width:4px
-```
-
-## The basics
+## Inside a passkey sign-in ceremony (diagram + walkthrough)
 
 ```mermaid
 sequenceDiagram
-    participant A as Authenticator
-    participant B as Browser
-    participant S as Server
-    S->>B: Random challenge + RP ID
-    B->>A: Request, with the real origin
-    A->>A: User unlocks (biometric or PIN)
-    A->>B: Signature
-    B->>S: Signed response
-    S->>S: Check challenge, origin, RP ID, signature
+    participant A as Authenticator (Biometric / PIN)
+    participant B as Browser (Enforces Origin)
+    participant S as Your Server
+    S-->>B: 1. Random single-use challenge + RP ID
+    B->>A: 2. Challenge + real browser origin
+    A->>A: 3. User unlocks private key (never leaves device)
+    A-->>B: 4. Signed assertion
+    B->>S: 5. POST /login/verify (signature)
+    S-->>B: 6. Verify with stored public key + rotate session
 ```
 
-The **RP ID** is your domain. **Registration** creates the key pair; **authentication** signs a challenge with it.
+Click through the 4 steps below to see how your browser, authenticator, and server collaborate without a single password crossing the wire:
 
-## Developer: build it
+<FlowExplorer
+  title="Inside a WebAuthn authentication ceremony"
+  steps={[
+    {
+      title: 'Server sends random challenge',
+      from: 'Your Server',
+      to: 'Browser (/login/options)',
+      payload: '{ challenge: "8xK2p...random-32-bytes", rpId: "localhost", userVerification: "required" }',
+      detail: 'The server generates a fresh, single-use random challenge and stores it in the session. This prevents an attacker from replaying an old captured signature.',
+    },
+    {
+      title: 'Browser stamps the real origin',
+      from: 'Browser',
+      to: 'Platform Authenticator',
+      payload: 'clientDataJSON = { origin: "http://localhost:3000", challenge: "8xK2p...", type: "webauthn.get" }',
+      detail: 'Critically, the BROWSER — not the website’s JavaScript — fills in the origin field. A phishing site at evil.com cannot lie and claim to be your real domain.',
+      attackNote: 'This single browser-enforced origin check is what defeats real-time AiTM phishing proxies.',
+    },
+    {
+      title: 'User unlocks private key',
+      from: 'User',
+      to: 'Authenticator (Biometric / PIN)',
+      payload: 'Private key signs SHA256(authenticatorData || SHA256(clientDataJSON))',
+      detail: 'Touch ID / Face ID / PIN unlocks the private key stored inside the device’s secure hardware. The private key never leaves the device — only the signature comes out.',
+    },
+    {
+      title: 'Server verifies & rotates session',
+      from: 'Browser',
+      to: 'Your Server (/login/verify)',
+      payload: 'Verify signature with stored public key + check challenge, expectedOrigin, expectedRPID → regenerate session',
+      detail: 'Your server deletes the single-use challenge, checks the signature against the user’s stored public key, updates the counter, and regenerates the session ID.',
+      attackNote: 'Since attackers cannot phish the passkey itself, they go around it — attacking poorly protected enrollment, account recovery, or password fallback paths!',
+    },
+  ]}
+/>
 
-Free and local: browsers allow WebAuthn on `http://localhost`.
+## Hands-on: let's build a real localhost passkey app
+
+Browsers allow real WebAuthn right on `http://localhost` (no HTTPS cert required for local dev), and Chrome DevTools even has a built-in **WebAuthn Virtual Authenticator** if your laptop has no fingerprint sensor!
+
+<LabStep
+  id="part6-setup"
+  step={1}
+  title="Install SimpleWebAuthn v14 and copy the browser bundle"
+  why="@simplewebauthn/server handles the gnarly CBOR/COSE binary verification on the backend, and @simplewebauthn/browser wraps navigator.credentials.create() and get() cleanly in the browser."
+  expect="public/webauthn.js exists and is ready to be served as a static file by Express."
+>
 
 ```bash
 npm init -y
 npm install @simplewebauthn/server@14 @simplewebauthn/browser@14 express@5 express-session
 mkdir public
 cp node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js public/webauthn.js
-node server.mjs   # open http://localhost:3000
 ```
 
-`server.mjs`:
+</LabStep>
+
+<LabStep
+  id="part6-server"
+  step={2}
+  title="Write server.mjs with enrollment guards and single-use challenges"
+  why="Pay close attention to three defensive checks we build in: (1) adding a key to an existing username requires being signed in as that user (403 otherwise), (2) we reject duplicate credential IDs across accounts (409), and (3) both registration and login delete their challenge immediately and regenerate + save the session."
+  expect="Server starts silently on http://localhost:3000."
+>
+
+Save `server.mjs`:
 
 ```js
 import crypto from 'node:crypto';
@@ -82,14 +133,15 @@ const app = express();
 app.use(express.json(), express.static('public'));
 app.use(session({
   secret: crypto.randomBytes(32).toString('hex'),
-  resave: false, saveUninitialized: false,
-  cookie: { httpOnly: true, sameSite: 'strict' }, // add secure: true with HTTPS
+  resave: false,
+  saveUninitialized: false,
+  cookie: { httpOnly: true, sameSite: 'strict' }, // add secure: true on HTTPS
 }));
 
+// 1. Start registration: refuse if that account already exists and caller isn't signed in as them
 app.post('/register/options', async (req, res) => {
   const { name } = req.body;
   if (typeof name !== 'string' || !name) return res.sendStatus(400);
-  // Adding a key to an existing account requires being signed in as that user
   if (users.has(name) && req.session.user !== name) return res.sendStatus(403);
   const options = await webauthn.generateRegistrationOptions({
     rpName: 'Passkey Lab', rpID, userName: name,
@@ -100,6 +152,7 @@ app.post('/register/options', async (req, res) => {
   res.json(options);
 });
 
+// 2. Verify registration: consume challenge, block duplicate credential IDs, and sign user in
 app.post('/register/verify', async (req, res) => {
   const pending = req.session.reg;
   delete req.session.reg; // single use
@@ -123,6 +176,7 @@ app.post('/register/verify', async (req, res) => {
   } catch { res.sendStatus(400); }
 });
 
+// 3. Start login: issue a fresh random challenge
 app.post('/login/options', async (req, res) => {
   const options = await webauthn.generateAuthenticationOptions({
     rpID, userVerification: 'required',
@@ -131,6 +185,7 @@ app.post('/login/options', async (req, res) => {
   res.json(options);
 });
 
+// 4. Verify login: check signature against stored public key, update counter, rotate session ID
 app.post('/login/verify', async (req, res) => {
   const challenge = req.session.challenge;
   delete req.session.challenge; // single use
@@ -144,7 +199,7 @@ app.post('/login/verify', async (req, res) => {
     });
     if (!verified) return res.sendStatus(401);
     found.c.counter = authenticationInfo.newCounter;
-    req.session.regenerate((err) => { // stops session fixation
+    req.session.regenerate((err) => {
       if (err) return res.sendStatus(500);
       req.session.user = found.name;
       req.session.save((saveErr) => saveErr ? res.sendStatus(500) : res.json({ user: found.name }));
@@ -155,7 +210,17 @@ app.post('/login/verify', async (req, res) => {
 app.listen(3000, 'localhost');
 ```
 
-`public/index.html`:
+</LabStep>
+
+<LabStep
+  id="part6-frontend"
+  step={3}
+  title="Add public/index.html and register your first passkey"
+  why="This minimal page wires two buttons — Register and Sign in — straight to the browser WebAuthn API so you can watch the whole ceremony happen in Chrome DevTools."
+  expect={'Type alice, click Register (your OS prompt or DevTools Virtual Authenticator pops up), and you see {"ok":true}. Then click Sign in and see {"user":"alice"}.'}
+>
+
+Save `public/index.html`:
 
 ```html
 <!doctype html>
@@ -167,8 +232,11 @@ app.listen(3000, 'localhost');
 <script>
 const { startRegistration, startAuthentication } = SimpleWebAuthnBrowser;
 const post = async (url, body = {}) => {
-  const r = await fetch(url, { method: 'POST',
-    headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
   if (!r.ok) throw new Error(url + ' ' + r.status);
   return r.json();
 };
@@ -187,47 +255,58 @@ login.onclick = run(async () => {
 </script>
 ```
 
-**Cloud option:** Amazon Cognito (Essentials tier) supports passkey sign-in if you'd rather not run WebAuthn yourself.
+Run `node server.mjs` and open `http://localhost:3000`.
 
-## Security: break it
+</LabStep>
 
-Passkeys resist phishing, so attackers go around them.
+## Hands-on: now let's break the flow AROUND the passkey
 
-```mermaid
-flowchart TD
-    A[Attacker] -.->|blocked| P[Phish the passkey]
-    A --> E[Abuse enrollment]
-    A --> R[Abuse account recovery]
-    A --> F[Force password or SMS fallback]
-    A --> S[Steal the session cookie]
-```
+Passkeys make direct phishing nearly impossible — so real attackers go around them by targeting **enrollment, account recovery, or weak SMS/password fallbacks**. Test both right here in the browser first!
 
-**Lab:** delete the two `403` checks, register `alice`, then register `alice` again from a private window. The attacker now has a working passkey for her account. Restore the checks and confirm the attempt fails.
+<SecuritySandbox mode="passkey-origin" />
 
-| Test | Expected |
-|---|---|
-| Replay a captured `/login/verify` request | 401 |
-| Change `expectedOrigin` to simulate another site | Verification fails |
-| Enroll a key on someone else's account | 403 |
-| Sign in without user verification | Rejected |
-| Weaker fallback or recovery path | As strong as the passkey path, or alerted |
+<LabStep
+  id="part6-break-enrollment"
+  step={4}
+  title="Test the enrollment takeover bug locally"
+  why="Seeing how easily an account gets hijacked when enrollment skips a session check reinforces a crucial AppSec rule: strong cryptography is useless if the onboarding route around it is unguarded."
+  expect="With the two 403 lines removed, an incognito window can register a second passkey for alice and sign in as her. With them restored, the incognito attempt immediately fails with /register/options 403."
+>
 
-### Tools
+1. Register `alice` in your normal browser window.
+2. Temporarily comment out the two `if (users.has(...) && req.session.user !== ...) return res.sendStatus(403)` checks in `server.mjs` and restart.
+3. Open a private/incognito window at `http://localhost:3000`, type `alice`, click **Register**, then click **Sign in** — the attacker now owns a working passkey on Alice's account!
+4. Restore both `403` checks, restart, and verify the private window is blocked.
 
-- **Chrome DevTools, WebAuthn panel**: virtual authenticators for testing.
-- **Burp Suite**: replay and edit ceremony requests.
-- **Playwright** with Chrome's virtual authenticator: automated negative tests.
+</LabStep>
 
-## Hardening checklist
+<SystemDesignCard
+  title="System design: adopting passkeys in production"
+  statefulness="Stores public keys + sign counters per user; short-lived challenge cache"
+  latency="2 quick round-trips (options + verify) during login only"
+  bestFit="Consumer apps, SaaS, and high-value admin portals"
+  useWhen={[
+    "You want phishing-resistant login without shipping physical USB keys to every user.",
+    "You want faster conversion and fewer password-reset tickets on modern mobile/desktop browsers.",
+    "You need device-bound FIDO2 keys for privileged admins (enforce attestation / non-synced keys for Tier-0 ops).",
+  ]}
+  avoidWhen={[
+    "The caller is a script, CI pipeline, or backend service (no human or browser exists — use IAM roles, mTLS, or OAuth).",
+    "You leave an unguarded SMS/email/password recovery door wide open right beside passkeys (attackers will simply take the weak door).",
+    "Your architecture runs across multiple unrelated domains — a passkey is bound strictly to one RP ID (e.g. example.com).",
+  ]}
+  scalingNote="WebAuthn verification is lightweight public-key math, so it scales effortlessly — just keep challenges in a short-TTL shared store (Redis, ~2–5 minutes) and use a managed IdP (like Cognito Essentials) if you don't want to own account-recovery UX."
+/>
 
-- [ ] Challenges random, server-side and single use
-- [ ] Exact origin and RP ID checks
-- [ ] Recent authentication required to add or remove passkeys
-- [ ] Users notified of credential changes
-- [ ] Recovery and fallback reviewed as attack paths
-- [ ] Rate limits and CSRF protection
-- [ ] Device-bound keys for high-risk administrators
+<SpotTheBug
+  question="Your company rolls out passkeys for every employee, yet an attacker still phishes an employee and gets into their account. Which path is the most likely culprit?"
+  options={[
+    "The attacker cracked the employee's ECDSA P-256 private key from the public key.",
+    "The login page still offered a weaker fallback ('Use SMS code or password instead') or an unguarded recovery flow that the phishing proxy relayed.",
+    "Passkeys do not check the browser origin on HTTPS sites.",
+  ]}
+  correctIndex={1}
+  explanation="Attackers always take the weakest door into an account. Keeping SMS, password, or email-link fallbacks alongside passkeys lets an AiTM phishing kit click 'Try another way' and downgrade the victim right back to a phishable method."
+/>
 
----
-
-**Next:** [Part 7: API keys and HMAC](/tutorials/cloud-app-security/07-api-keys-hmac)
+**Now our story pivots:** Sessions 1–6 covered **humans** logging in through browsers. But what about scripts, webhooks, cron jobs, and microservices? A cron job has no face to scan and no browser to redirect. Next up: **API Keys and HMAC Request Signing**!

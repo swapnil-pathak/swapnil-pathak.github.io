@@ -83,12 +83,17 @@ module.exports = () => {
     },
   }
 
+  const isDraftPreview = process.env.SHOW_DRAFTS === '1' || process.env.SHOW_DRAFTS === 'true'
+  const activeHeaders = isDraftPreview
+    ? [...securityHeaders, { key: 'X-Robots-Tag', value: 'noindex, nofollow' }]
+    : securityHeaders
+
   // Only emit custom HTTP headers in server mode (not supported by static export)
   if (!isExport) {
     config.headers = async () => [
       {
         source: '/(.*)',
-        headers: securityHeaders,
+        headers: activeHeaders,
       },
     ]
   }

@@ -1,12 +1,12 @@
 ---
 title: 'API Authorization: A Valid Token Is Not Permission'
-series: Cloud App Security
+series: Authentication & Cloud Identity
 seriesSlug: cloud-app-security
 chapter: Access control
 order: 11
 level: Intermediate
-summary: 'Why a valid token is not permission, with a BOLA lab and fix.'
-date: '2027-03-15'
+summary: 'See why valid tokens still leak other users’ data (BOLA / IDOR), wire up partition-scoped DynamoDB notes, and exploit missing ownership checks live.'
+date: '2026-12-27'
 tier: free
 tags:
   - authorization
@@ -17,61 +17,109 @@ tags:
 draft: true
 ---
 
-## Background: how we got here
+In Sessions 1–10, we built rock-solid authentication for people, services, and devices. Yet the **#1 vulnerability in the OWASP API Security Top 10** happens *after* authentication completely succeeds: **Broken Object Level Authorization (BOLA, also called IDOR)**.
 
-**What came before:** every mechanism so far answers who is calling, or grants broad scopes and roles.
+<EvolutionBridge
+  previous="Authentication, roles & OAuth scopes"
+  current="Object-Level API Authorization"
+  next="AI Agent Auth & MCP"
+  securityGap="Checking 'does this request have a valid JWT?' and 'is Alice a regular user?' does NOT answer 'may Alice read note #2 (which belongs to Bob)?' Because APIs frequently trust an ID from the URL or a userId field from the JSON body, any authenticated user can enumerate and steal other tenants' records."
+  devReality="It's easy to plug in one JWT middleware at the top of an Express or Lambda app and assume 'auth is done.' Enforcing ownership, relationship rules, and allow-listed fields on every single handler takes deliberate data modeling or a policy engine like Cedar, OPA, or OpenFGA."
+  whatChanges="Authorization moves down to every function, object, and field: the caller's identity comes exclusively from the verified token (claims.sub), database lookups scope by owner/tenant key, and input/output fields are explicitly allow-listed."
+  stillOpen="Traditional authorization still assumes software deterministically executes what its developer coded. Autonomous AI agents read untrusted text and choose their own tool calls at runtime."
+/>
 
-**Why it wasn't enough:**
+<PlainEnglishExplainer
+  title="Explain it simply: Authentication vs. Object-Level Authorization"
+  analogy="Walking into a hotel with a valid guest pass (Authentication) proves you are a paying guest — it does NOT mean you are allowed to walk into Room 402 just because you typed '402' on the keypad. Object-level authorization checks whether *your* name is on *that specific room* before unlocking the door."
+  takeaway="Authentication answers 'who are you?'; authorization answers 'may you perform THIS action on THIS specific object with THESE exact fields?'"
+/>
 
-- LDAP groups say "Alice is in Finance"; scopes say "this app may read notes".
-- Neither answers **"may Alice read note 42?"**
-- Access control lists became roles (RBAC), then attribute (ABAC) and relationship (ReBAC) models as rules grew.
-
-**What this adds:** checks on every function, object and field, in code or a policy engine such as Cedar, Open Policy Agent or OpenFGA.
-
-**What it leaves open:** these checks assume software does what its author intended. AI agents choose their own actions.
-
-```mermaid
-flowchart TD
-    N0["Authentication"] --> N1["API authorization"] --> N2["AI agent auth"]
-    style N1 stroke-width:4px
-```
-
-## The basics
-
-| Model | Question | Where it strains |
-|---|---|---|
-| ACL | Is this user on this object's list? | Hard to manage at scale |
-| RBAC | Does this role allow it? | "Editor" of *which* document? Role explosion |
-| ABAC | Do user, resource and context attributes match? | Policies get hard to reason about |
-| ReBAC | Is the user related to this object? | Needs a relationship store |
+## The 4-layer authorization gate (diagram + walkthrough)
 
 ```mermaid
 flowchart TD
-    R[Request] --> A{Valid token?}
-    A -->|No| X[401]
-    A -->|Yes| F{May this role use this function?}
-    F -->|No| Y[403]
-    F -->|Yes| O{May this user touch this object?}
-    O -->|No| Z[404 or 403]
-    O -->|Yes| P[Allow only permitted fields]
+    R["Incoming API Request"] --> A{"1. Valid signed JWT?"}
+    A -->|"No"| X["401 Unauthorized"]
+    A -->|"Yes (claims.sub = alice)"| F{"2. Role allowed on route?"}
+    F -->|"No"| Y["403 Forbidden (BFLA)"]
+    F -->|"Yes"| O{"3. Owns object / tenant key?"}
+    O -->|"No"| Z["404 Not Found (blocks BOLA)"]
+    O -->|"Yes"| P["4. Allow-list input & output fields"]
 ```
 
-The OWASP API Security Top 10 (2023) puts **Broken Object Level Authorization** (BOLA, often called IDOR) first.
+Click through the 4 checks every API request must clear — stopping at Step 1 is how BOLA happens:
 
-## Developer: build it
+<FlowExplorer
+  title="Every gate an API request must pass"
+  steps={[
+    {
+      title: '1. Authenticate (401)',
+      from: 'Client',
+      to: 'JWT Verifier',
+      payload: 'Authorization: Bearer <valid-jwt> → verified claims.sub = "alice"',
+      detail: 'First we verify the token signature, issuer, audience, and expiry. If this fails, return 401 Unauthorized immediately.',
+    },
+    {
+      title: '2. Function-level check (403)',
+      from: 'Verified User (alice)',
+      to: 'Route Guard',
+      payload: 'Does alice’s role allow POST /notes or GET /admin?',
+      detail: 'Even with a valid token, a standard user should get 403 Forbidden on admin routes (stops BFLA — Broken Function Level Authorization).',
+    },
+    {
+      title: '3. Object-level check (404 / 403)',
+      from: 'Route Handler',
+      to: 'DynamoDB (Partition Key)',
+      payload: 'GetCommand({ TableName, Key: { userId: claims.sub, noteId: match[1] } })',
+      detail: 'We pull userId strictly from claims.sub (NEVER from req.body or query params!) and include it in the DynamoDB composite key, making Bob’s partition unreachable to Alice.',
+      attackNote: 'Looking up notes solely by noteId without binding to claims.sub lets Alice fetch Bob’s note simply by changing /notes/1 to /notes/2!',
+    },
+    {
+      title: '4. Field-level allow-list',
+      from: 'Route Handler',
+      to: 'Database / Response',
+      payload: 'const item = { userId: claims.sub, noteId: randomUUID(), text }  // ignore extra body fields!',
+      detail: 'Only copy explicitly allowed input fields (text) and return only allowed output fields — blocking Mass Assignment attacks where an attacker submits {"role":"admin"} or {"userId":"bob"}.',
+    },
+  ]}
+/>
 
-Extends the Part 4 function and Part 9 table. Replace `dynamodb:Query` with `dynamodb:GetItem` in the function's policy actions (least privilege — this code only uses `GetItem` and `PutItem`), and add this under its `Environment.Variables`:
+## Hands-on: let's build BOLA-proof notes in our Lambda + DynamoDB stack
+
+We are extending our Session 4 Lambda (`api/index.mjs`) and Session 9 DynamoDB table (`Notes`).
+
+<LabStep
+  id="part11-iam-update"
+  step={1}
+  title="Tighten the Lambda IAM policy to GetItem + PutItem and pass NOTES_TABLE"
+  why="Following least privilege from Session 9, we replace unused dynamodb:Query with dynamodb:GetItem so the Lambda only holds the exact two DynamoDB actions it calls, and pass the table name via environment variables."
+  expect="template.yaml is updated and ready for the handler code."
+>
+
+In `template.yaml`, replace `dynamodb:Query` with `dynamodb:GetItem` in `Api`'s `Policies`, and add `NOTES_TABLE: !Ref Notes` under `Api`'s `Environment.Variables`:
 
 ```yaml
           NOTES_TABLE: !Ref Notes
 ```
 
+Install the AWS SDK DynamoDB client inside `api/`:
+
 ```bash
 cd api && npm install @aws-sdk/client-dynamodb @aws-sdk/lib-dynamodb && cd ..
 ```
 
-Add to the top of `api/index.mjs`:
+</LabStep>
+
+<LabStep
+  id="part11-handler"
+  step={2}
+  title="Add partition-key-scoped POST /notes and GET /notes/:id to api/index.mjs"
+  why="Notice how the data model itself enforces BOLA protection: POST always sets userId from claims.sub (never event.body), and GET keys DynamoDB on { userId: claims.sub, noteId } so even if Alice guesses Bob's UUID, DynamoDB returns nothing (404)."
+  expect="Deploy with sam build && sam deploy. Creating a note as User A and attempting to fetch that noteId with User B's token returns 404 not found."
+>
+
+Add these imports at the top of `api/index.mjs`:
 
 ```js
 import { randomUUID } from 'node:crypto';
@@ -82,39 +130,51 @@ const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const TableName = process.env.NOTES_TABLE;
 ```
 
-Add inside the handler, after token verification:
+Add these routes inside `handler` right after `claims = await verifier.verify(token)`:
 
 ```js
   const method = event.requestContext.http.method;
 
+  // Create a note: allow-list ONLY 'text', and take owner exclusively from verified claims.sub
   if (method === 'POST' && event.rawPath === '/notes') {
     let input;
     try { input = JSON.parse(event.body); } catch { return reply(400, { error: 'bad json' }); }
     const text = input?.text;
     if (typeof text !== 'string' || text.length > 1000)
       return reply(400, { error: 'invalid text' });
-    // Only allow-listed fields; the owner comes from the token
     const item = { userId: claims.sub, noteId: randomUUID(), text };
     await db.send(new PutCommand({ TableName, Item: item }));
     return reply(201, item);
   }
 
-  const match = event.rawPath.match(/^\/notes\/([\w-]+)$/);
-  if (method === 'GET' && match) {
+  // Read a note: partition key pins lookup to claims.sub, making other users' notes unreachable
+  const noteMatch = event.rawPath.match(/^\/notes\/([\w-]+)$/);
+  if (method === 'GET' && noteMatch) {
     const { Item } = await db.send(new GetCommand({
-      TableName, Key: { userId: claims.sub, noteId: match[1] },
+      TableName,
+      Key: { userId: claims.sub, noteId: noteMatch[1] },
     }));
     return Item ? reply(200, Item) : reply(404, { error: 'not found' });
   }
 ```
 
-The partition key makes another user's note unreachable through this route.
+</LabStep>
 
-## Security: break it
+## Hands-on: now let's break it (BOLA & Mass Assignment)
 
-### Vulnerable lab (local, `bola.mjs`)
+Try both attacks live right here in the browser first — signed in as `alice`, try reading Bob's note (`GET /notes/2`) and injecting `{"userId":"bob"}` into `POST /notes`, then flip the server to **Fixed**!
 
-The `x-user` header stands in for a verified token.
+<SecuritySandbox mode="bola-api" />
+
+<LabStep
+  id="part11-bola-local"
+  step={3}
+  title="Run bola.mjs locally and patch the missing ownership check"
+  why="This 15-line server shows how trivially BOLA slips into real codebases: authentication is present (if (!user) return 401), yet anyone logged in can read any record ID."
+  expect="Before the fix, curl as alice prints bob's secret. After adding the single ownership line, the same curl returns 404."
+>
+
+Save `bola.mjs`:
 
 ```js
 import http from 'node:http';
@@ -125,52 +185,55 @@ const notes = {
 };
 
 http.createServer((req, res) => {
-  const user = req.headers['x-user'];
+  const user = req.headers['x-user']; // stand-in for a verified JWT claims.sub
   if (!user) return res.writeHead(401).end();
   const note = notes[req.url.split('/').pop()];
   if (!note) return res.writeHead(404).end();
-  // BUG: authenticated, but ownership is never checked
+  // BUG: authenticated, but ownership is never checked!
+  // FIX: if (note.owner !== user) return res.writeHead(404).end();
   res.end(JSON.stringify(note));
 }).listen(4001, '127.0.0.1');
 ```
 
+Run the exploit, then uncomment the fix line and re-test:
+
 ```bash
 node bola.mjs &
-curl -H 'x-user: alice' http://127.0.0.1:4001/notes/2   # leaks Bob's note
+sleep 0.5
+curl -H 'x-user: alice' http://127.0.0.1:4001/notes/2   # leaks Bob's note!
 ```
 
-**Fix:** `if (note.owner !== user) return res.writeHead(404).end();`
+*(Now that you're done with the AWS SAM stack from Sessions 3–11, remember to clean it up with `sam delete --stack-name auth-lab`!)*
 
-### Test plan
+</LabStep>
 
-Create two users, A and B, then replay A's requests with B's token.
+<SystemDesignCard
+  title="System design: choosing an authorization model (RBAC vs. ABAC vs. ReBAC)"
+  statefulness="Data-layer tenant keys or a dedicated policy/relationship store"
+  latency="0ms extra when baked into DB partition key; 1–5ms for Cedar/OPA/OpenFGA"
+  bestFit="Every multi-tenant API, SaaS backend, and document/collaboration app"
+  useWhen={[
+    "Simple per-user or per-tenant ownership: enforce userId / tenantId directly in your DB query/partition key (as we did with DynamoDB) so cross-tenant reads are impossible by design.",
+    "Complex role + context rules (e.g. 'editors in US-East during business hours'): externalize policy into Cedar or Open Policy Agent (OPA).",
+    "Google-Docs-style sharing graphs (folders, teams, inherited viewer/editor links): use Relationship-Based Access Control (ReBAC) like OpenFGA / SpiceDB.",
+  ]}
+  avoidWhen={[
+    "You rely on frontend UI hiding buttons or random UUIDs instead of server-side ownership checks.",
+    "You spread req.body straight into an ORM/DB write without allow-listing fields (Mass Assignment).",
+    "You stuff thousands of per-object permissions into a JWT — tokens bloat and go stale immediately when sharing changes.",
+  ]}
+  scalingNote="Push simple tenant isolation into your database schema (composite keys or Postgres Row-Level Security) for zero extra hops, and run a local sidecar (OPA/Cedar) or cached ReBAC check when authorization rules outgrow simple ownership."
+/>
 
-| Test | Try | Expected |
-|---|---|---|
-| BOLA | B reads A's `noteId` | 404 |
-| Mass assignment | POST with `"userId":"<A>"` | Ignored |
-| Function level | Normal user calls `/admin` | 403 |
-| Method tampering | `DELETE` or `PUT` on a note | Rejected |
-| Hidden routes | Old or undocumented paths | 404 |
+<SpotTheBug
+  question="A developer says: 'We replaced sequential IDs like /notes/1 and /notes/2 with random v4 UUIDs, so BOLA is no longer a risk.' Why is that dangerous?"
+  options={[
+    "Because UUIDs cannot be used as DynamoDB sort keys.",
+    "Random IDs make guessing harder, but they are NOT authorization — UUIDs routinely leak in browser history, Referer headers, support tickets, logs, or shared links, and anyone who sees one can still read the object if ownership isn't checked.",
+    "Because v4 UUIDs are always sequential in Node.js.",
+  ]}
+  correctIndex={1}
+  explanation="Obscurity is not access control. Always enforce ownership or tenant authorization in code (and in your database key) even when using UUIDs."
+/>
 
-Random IDs make guessing harder but are **not** authorization.
-
-### Tools
-
-- **Burp Autorize** extension: replays requests as another user.
-- **OWASP ZAP**: scan from an OpenAPI definition.
-- **Postman / Bruno**: two-user tests you can run in CI.
-- **ffuf**: find unlisted routes.
-
-## Hardening checklist
-
-- [ ] Deny by default
-- [ ] Ownership or tenant check on every object access
-- [ ] Identity taken from the token, never the request body
-- [ ] Allow-listed input and output fields
-- [ ] Cross-user tests in CI
-- [ ] Denied access logged and alerted
-
----
-
-**Next:** [Part 12: AI agent auth](/tutorials/cloud-app-security/12-ai-agent-auth)
+**Now for our grand finale (Session 12):** Every authorization rule so far assumed deterministic code written by developers. What happens when an **AI agent** reads an untrusted document and chooses which tools to call on a user's behalf? Let's find out!

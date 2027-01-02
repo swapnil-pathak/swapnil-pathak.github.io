@@ -24,7 +24,7 @@ export default async function Page() {
           </Link>
         </div>
         <p className="text-sm text-gray-600 dark:text-gray-400">
-          Browse writeups by topic ({tagKeys.length} tags).
+          Browse blog posts and Learn With Me sessions by topic ({tagKeys.length} tags).
         </p>
       </div>
       <div className="flex flex-wrap gap-2.5">

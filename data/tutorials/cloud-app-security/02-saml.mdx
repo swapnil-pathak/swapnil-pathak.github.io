@@ -1,12 +1,12 @@
 ---
 title: 'SAML 2.0 Single Sign-On'
-series: Cloud App Security
+series: Authentication & Cloud Identity
 seriesSlug: cloud-app-security
 chapter: Federation and tokens
 order: 2
 level: Intermediate
-summary: 'Build a SAML service provider and see how signature wrapping breaks a weak one.'
-date: '2027-01-11'
+summary: 'Build a SAML service provider with Keycloak step by step, then break a careless XML verifier with Signature Wrapping.'
+date: '2026-12-27'
 tier: free
 tags:
   - authentication
@@ -17,54 +17,95 @@ tags:
 draft: true
 ---
 
-## Background: how we got here
+In Session 1, we saw how LDAP and Kerberos keep passwords centralized inside one company network. Now imagine your company buys a cloud SaaS app like Salesforce or Slack. You cannot put Slack inside your corporate Active Directory network — and you definitely do not want employees typing their company password into a third-party website.
 
-**What came before:** LDAP gave one directory and Kerberos gave single sign-on inside the company network.
+<EvolutionBridge
+  previous="LDAP & Kerberos"
+  current="SAML 2.0"
+  next="OAuth 2.0 & OIDC"
+  securityGap="Punching holes in your firewall to expose LDAP to external SaaS vendors creates a huge credential-harvesting and network-exposure risk, and Kerberos tickets cannot cross untrusted company boundaries on the public internet."
+  devReality="SaaS builders couldn't ask every enterprise customer for VPN access to their Active Directory — they needed a standard way to let each customer's own login server vouch for users purely over HTTPS browser redirects."
+  whatChanges="SAML 2.0 lets your company's Identity Provider (IdP) authenticate the user on your domain and hand the external SaaS app a cryptographically signed XML assertion right through the browser — no shared network or vendor password storage required."
+  stillOpen="SAML is XML-heavy and browser-centric, which is painful for mobile apps and backend APIs — and it only proves who you are, without a clean way to grant an app limited access to an API."
+/>
 
-**Why it wasn't enough:**
+<PlainEnglishExplainer
+  title="Explain it simply: how SAML works"
+  analogy="Think of going to a conference run by another company. Instead of handing your corporate keycard to the conference desk, your HR department writes an official letter on watermarked paper saying 'This is Alice from Acme Corp, valid until 5 PM' and stamps it with Acme's wax seal. You carry the sealed letter to the conference desk; they already know what Acme's seal looks like, so they verify the seal and hand you a badge."
+  takeaway="With SAML, your company's Identity Provider (IdP) authenticates you and sends the external app (the Service Provider) a cryptographically signed XML letter through your browser."
+/>
 
-- A SaaS vendor shouldn't reach into your directory or see your passwords.
-- Kerberos trust doesn't travel easily across organizations and the internet.
-- LDAP has no signed statement one company can hand to another.
-
-**What this adds:** the company authenticates the user and sends the vendor a **signed XML assertion** through the browser. LDAP or Active Directory can still sit behind the identity provider.
-
-**What it leaves open:** it is XML and browser-centric, awkward for mobile apps and APIs, and it doesn't grant an app limited access to an API.
-
-```mermaid
-flowchart TD
-    N0["LDAP and Kerberos"] --> N1["SAML"] --> N2["OAuth 2.0 and OIDC"]
-    style N1 stroke-width:4px
-```
-
-## The basics
-
-| Term | Meaning |
-|---|---|
-| IdP | Authenticates the user |
-| SP | Your app |
-| Assertion | Signed XML statement about the user |
-| ACS URL | Where the SP receives the response |
-| Entity ID | Unique name of the IdP or SP |
-| Metadata | XML with endpoints and certificates |
+## Follow the SAML login dance (diagram + interactive walkthrough)
 
 ```mermaid
 sequenceDiagram
     participant B as Browser
-    participant S as SP
-    participant I as IdP
-    B->>S: GET /login
-    S->>B: Redirect with AuthnRequest
-    B->>I: AuthnRequest, user logs in
-    I->>B: Form with signed SAMLResponse
-    B->>S: POST to ACS URL
-    S->>S: Verify signature, audience, time, request ID
-    S->>B: Session cookie
+    participant S as Service Provider (Your App)
+    participant I as Identity Provider (Keycloak)
+    B->>S: 1. GET /login
+    S-->>B: 2. 302 Redirect + AuthnRequest (ID)
+    B->>I: 3. User signs in on company IdP
+    I-->>B: 4. Auto-submit form with signed SAMLResponse
+    B->>S: 5. POST /acs (XML Assertion)
+    S-->>B: 6. Verify XML signature & set session cookie
 ```
 
-## Developer: build it
+Click through each hop below to see how your browser acts as the courier between your app and the IdP:
 
-Fully local and free: **Keycloak** as IdP, Node as SP.
+<FlowExplorer
+  title="Browser-redirect SAML 2.0 login"
+  steps={[
+    {
+      title: 'User clicks Login',
+      from: 'Browser',
+      to: 'Service Provider (Your App)',
+      payload: 'GET /login HTTP/1.1',
+      detail: 'The user visits your app and has no session yet. Your app does not ask for a password — it delegates login to the company IdP.',
+    },
+    {
+      title: 'Redirect with AuthnRequest',
+      from: 'Service Provider (Your App)',
+      to: 'Browser → IdP',
+      payload: '302 Location: http://idp/saml?SAMLRequest=<base64-AuthnRequest ID="_req123">',
+      detail: 'Your app generates a unique request ID (_req123), stores it so it can match the reply later, and redirects the browser to the IdP.',
+      attackNote: 'If your app does not validate InResponseTo against a stored request ID (IdP-initiated SAML), an attacker can trick a victim into submitting an unsolicited assertion (login CSRF).',
+    },
+    {
+      title: 'User logs in at IdP',
+      from: 'Browser',
+      to: 'Identity Provider (Keycloak)',
+      payload: 'User enters username + password (and MFA) on the IdP domain',
+      detail: 'Credentials stay strictly on the IdP. Your app never touches or sees the password.',
+    },
+    {
+      title: 'Signed SAMLResponse POST',
+      from: 'Identity Provider (Keycloak)',
+      to: 'Browser → SP (/acs)',
+      payload: 'POST /acs  SAMLResponse=<base64 signed XML Assertion: NameID=alice, Audience=saml-lab-sp>',
+      detail: 'The IdP returns an auto-submitting HTML form carrying the signed XML assertion. The browser POSTs it to your app’s Assertion Consumer Service (ACS) URL.',
+      attackNote: 'Because the XML travels right through the user’s browser, an attacker can pause it in Burp Suite and edit, wrap, or replay the XML before forwarding it to /acs!',
+    },
+    {
+      title: 'Verify & create session',
+      from: 'Service Provider (Your App)',
+      to: 'Browser',
+      payload: 'Set-Cookie: session=... (only after verifying signature, audience, timestamps, InResponseTo)',
+      detail: 'Your app checks the XML signature against the pinned IdP certificate, confirms the assertion is meant for this app and hasn’t expired, and logs Alice in.',
+    },
+  ]}
+/>
+
+## Hands-on: let's build a real SAML app with Keycloak
+
+Everything here runs 100% locally and free using Docker and Node.js.
+
+<LabStep
+  id="part2-keycloak"
+  step={1}
+  title="Boot Keycloak locally as our Identity Provider"
+  why="Keycloak is an open-source enterprise IdP that speaks real SAML 2.0. Running start-dev gives us an admin UI on port 8080 in seconds without needing cloud infrastructure."
+  expect="Open http://localhost:8080 in your browser and sign in with admin and the password you set."
+>
 
 ```bash
 docker run --rm -p 127.0.0.1:8080:8080 \
@@ -73,45 +114,71 @@ docker run --rm -p 127.0.0.1:8080:8080 \
   quay.io/keycloak/keycloak:26.4 start-dev
 ```
 
-In the admin console:
+</LabStep>
 
-1. Create realm `lab` and a test user `alice` with an email, first name, last name and a password (turn **Temporary** off).
+<LabStep
+  id="part2-kc-config"
+  step={2}
+  title="Create a lab realm, test user, and SAML client in Keycloak"
+  why="In SAML, both sides must agree on three things ahead of time: the Client ID (Entity ID), the exact callback URL (/acs), and the IdP's public signing certificate so our app can verify signatures."
+  expect="You end up with a file named idp.pem containing the IdP's public certificate wrapped in -----BEGIN CERTIFICATE----- and -----END CERTIFICATE-----."
+>
+
+In the Keycloak admin console (`http://localhost:8080`):
+
+1. Create a realm named `lab` and add a user `alice` with an email, first/last name, and password (toggle **Temporary** off).
 2. Create a client of type **SAML** with Client ID `saml-lab-sp`.
-3. Set the valid redirect URI to `http://localhost:3001/acs`.
-4. Enable **Sign documents** and **Sign assertions**. For this lab, disable **Client signature required**.
-5. Copy the `<X509Certificate>` from the `<KeyDescriptor use="signing">` block at `http://localhost:8080/realms/lab/protocol/saml/descriptor` into `idp.pem`, wrapped in `BEGIN/END CERTIFICATE` lines.
+3. Set **Valid redirect URIs** to `http://localhost:3001/acs`.
+4. Under **Keys / Signature**, enable **Sign documents** and **Sign assertions**. For this local lab, turn off **Client signature required**.
+5. Open `http://localhost:8080/realms/lab/protocol/saml/descriptor`, copy the `<X509Certificate>` text inside the `<KeyDescriptor use="signing">` block, and save it to `idp.pem` wrapped with `-----BEGIN CERTIFICATE-----` and `-----END CERTIFICATE-----`.
+
+</LabStep>
+
+<LabStep
+  id="part2-sp-code"
+  step={3}
+  title="Build sp.mjs — our Node.js Service Provider"
+  why="Never hand-parse SAML XML yourself. Here we use @node-saml/node-saml and explicitly turn on all the guardrails: require signed assertions AND signed responses, pin our exact audience, enforce InResponseTo (replay/CSRF protection), and allow only 5 seconds of clock skew."
+  expect="Visiting http://localhost:3001/login bounces you to Keycloak, lets you sign in as alice, and redirects back to print 'Signed in as alice'."
+>
+
+Install dependencies:
 
 ```bash
 npm init -y && npm install @node-saml/node-saml@^5.1.0 express@5
-node sp.mjs   # then open http://localhost:3001/login
 ```
 
-`sp.mjs`:
+Create `sp.mjs`:
 
 ```js
 import fs from 'node:fs';
 import express from 'express';
 import { SAML, ValidateInResponseTo } from '@node-saml/node-saml';
 
+// Configure our Service Provider with strict signature, audience, and replay checks
 const saml = new SAML({
   entryPoint: 'http://localhost:8080/realms/lab/protocol/saml',
+  idpIssuer: 'http://localhost:8080/realms/lab',      // Pin the exact Keycloak realm issuer
   issuer: 'saml-lab-sp',
-  audience: 'saml-lab-sp',
+  audience: 'saml-lab-sp',                            // Reject assertions minted for other apps
   callbackUrl: 'http://localhost:3001/acs',
-  idpCert: fs.readFileSync('idp.pem', 'utf8'),
+  idpCert: fs.readFileSync('idp.pem', 'utf8'),        // Pinned public cert from Keycloak
   wantAssertionsSigned: true,
   wantAuthnResponseSigned: true,
-  validateInResponseTo: ValidateInResponseTo.always,
+  validateInResponseTo: ValidateInResponseTo.always,  // Ties response back to our /login request
+  rejectReplayedAssertions: true,                     // Reject replayed assertion IDs
   acceptedClockSkewMs: 5000,
 });
 
 const app = express();
-app.use(express.urlencoded({ extended: false }));
+app.use(express.urlencoded({ extended: false }));     // SAML POST binding sends form-encoded SAMLResponse
 
+// Step A: Redirect the browser to Keycloak with a fresh AuthnRequest
 app.get('/login', async (req, res) => {
-  res.redirect(await saml.getAuthorizeUrlAsync('', undefined, {}));
+  res.redirect(await saml.getAuthorizeUrlAsync('', {}));
 });
 
+// Step B: Receive the signed SAMLResponse, verify every check, and read the verified user
 app.post('/acs', async (req, res) => {
   try {
     const { profile } = await saml.validatePostResponseAsync(req.body);
@@ -125,95 +192,112 @@ app.post('/acs', async (req, res) => {
 app.listen(3001, '127.0.0.1');
 ```
 
-A real app would now create a session, use HTTPS, and keep request IDs in a shared store if it runs on several instances.
-
-**Cloud option:** an Amazon Cognito user pool can act as the SP with a SAML IdP, so your app only deals with OIDC tokens. The always-free allowance for SAML or OIDC federation is 50 monthly active users.
-
-## Security: break it
-
-### Exploit it: signature wrapping (local)
-This toy SP verifies a real signature, then reads the user from somewhere else.
+Run it and visit `http://localhost:3001/login`:
 
 ```bash
-npm install xml-crypto@6 && node xsw.mjs
+node sp.mjs
 ```
 
-`xsw.mjs`:
+</LabStep>
+
+## Hands-on: now let's break it (XML Signature Wrapping)
+
+Here is the classic bug that has broken real SAML libraries for over a decade — including critical `ruby-saml` bypasses in 2025 (fixed in `1.18.1+`): **the code that verifies the signature and the code that extracts the username look at different parts of the XML document.**
+
+Try it interactively right here first — toggle the attacker's injected `<Assertion ID="evil">` and switch between the vulnerable and fixed parser!
+
+<SecuritySandbox mode="saml-xsw" />
+
+<LabStep
+  id="part2-xsw-local"
+  step={4}
+  title="Run the XML Signature Wrapping exploit locally with xml-crypto"
+  why="This tiny script signs a genuine assertion for alice, injects an unsigned admin assertion right before it, and proves that checkSignature() still returns true — while a careless regex reads 'admin' instead of 'alice'."
+  expect="The script prints 'vulnerable SP sees: admin' and 'fixed SP sees: alice' from the exact same tampered XML document."
+>
+
+Install `xml-crypto@6` and save `xsw.mjs`:
+
+```bash
+npm install xml-crypto@6
+```
 
 ```js
 import crypto from 'node:crypto';
 import { SignedXml } from 'xml-crypto';
 
+// 1. Generate a throwaway IdP keypair
 const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
   modulusLength: 2048,
   publicKeyEncoding: { type: 'spki', format: 'pem' },
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
 });
 
-const signer = new SignedXml({ privateKey,
+// 2. IdP signs ONLY the assertion with ID="good" (alice)
+const signer = new SignedXml({
+  privateKey,
   signatureAlgorithm: 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
-  canonicalizationAlgorithm: 'http://www.w3.org/2001/10/xml-exc-c14n#' });
-signer.addReference({ xpath: "//*[@ID='good']",
+  canonicalizationAlgorithm: 'http://www.w3.org/2001/10/xml-exc-c14n#',
+});
+signer.addReference({
+  xpath: "//*[@ID='good']",
   digestAlgorithm: 'http://www.w3.org/2001/04/xmlenc#sha256',
-  transforms: ['http://www.w3.org/2001/10/xml-exc-c14n#'] });
+  transforms: ['http://www.w3.org/2001/10/xml-exc-c14n#'],
+});
 signer.computeSignature('<Response><Assertion ID="good"><NameID>alice</NameID></Assertion></Response>');
 
-// Attacker adds an unsigned assertion in front of the signed one
-const attack = signer.getSignedXml().replace('<Response>',
-  '<Response><Assertion ID="evil"><NameID>admin</NameID></Assertion>');
+// 3. Attacker intercepts the XML and prepends an UNSIGNED assertion claiming to be admin
+const attack = signer.getSignedXml().replace(
+  '<Response>',
+  '<Response><Assertion ID="evil"><NameID>admin</NameID></Assertion>'
+);
 
+// 4. The signature still verifies cleanly because ID="good" was never modified!
 const check = new SignedXml({ publicCert: publicKey });
 check.loadSignature(attack.match(/<Signature[\s\S]*<\/Signature>/)[0]);
 if (!check.checkSignature(attack)) throw new Error('bad signature');
 
+// 5. Compare reading from the raw XML (vulnerable) vs ONLY the verified signed reference (fixed)
 const user = (xml) => xml.match(/<NameID>(.*?)<\/NameID>/)[1];
 console.log('vulnerable SP sees:', user(attack));                   // admin
 console.log('fixed SP sees:', user(check.getSignedReferences()[0])); // alice
 ```
 
-**Mitigate:** read identity only from the bytes that were verified, require exactly one assertion, and use a maintained SAML library rather than code like this.
+Run it:
 
-
-The classic flaw: the code that **verifies the signature** and the code that **reads the user** look at different parts of the XML.
-
-```mermaid
-flowchart TD
-    R[Tampered response] --> E1[Original signed assertion]
-    R --> E2[Injected unsigned assertion]
-    E1 --> V[Signature check: passes]
-    E2 --> A[App reads this user: attacker chosen]
+```bash
+node xsw.mjs
 ```
 
-This is **XML Signature Wrapping**. It is not only history: `ruby-saml` had critical bypasses in 2025 caused by two XML parsers reading the same document differently. Upgrade to 1.18.1 or later.
+</LabStep>
 
-| Test (capture the POST to `/acs`) | Expected |
-|---|---|
-| Change `NameID` | Rejected |
-| Remove the signature | Rejected |
-| Signature wrapping variants (XSW1-8) | Rejected |
-| Re-sign with your own certificate | Rejected |
-| Replay the same response | Rejected |
-| Submit after expiry | Rejected |
-| Response issued for another SP | Rejected (audience) |
-| Comment inside `NameID` | Identity unchanged or rejected |
-| External entity or DTD (XXE) | Rejected |
+<SystemDesignCard
+  title="System design: when to reach for SAML 2.0"
+  statefulness="Stateless XML assertion -> app session"
+  latency="One browser redirect round-trip at login"
+  bestFit="Enterprise B2B SaaS SSO"
+  useWhen={[
+    "Enterprise customers require SSO with Okta, Microsoft Entra ID, Ping, or ADFS.",
+    "You want to keep zero employee passwords in your SaaS database and delegate MFA/offboarding to the customer's IdP.",
+    "You sit behind an identity broker (like Amazon Cognito) that translates enterprise SAML into OIDC for your internal apps.",
+  ]}
+  avoidWhen={[
+    "You are building a brand-new consumer web app, mobile app, or API — OIDC is simpler, lighter, and safer to parse.",
+    "You need delegated API access (calling third-party APIs on a user's behalf) — that is OAuth 2.0's job.",
+    "Your team is tempted to hand-parse SAML XML instead of using a maintained library.",
+  ]}
+  scalingNote="Because SAML assertions only cross at login, once your app creates its own session cookie, the IdP is off the hot path — though you still need a shared store (like Redis) for InResponseTo replay tracking across multiple app instances and a clean cert-rotation runbook."
+/>
 
-### Tools
+<SpotTheBug
+  question="In our xsw.mjs exploit, why did check.checkSignature(attack) succeed even though we injected <Assertion ID='evil'>admin</Assertion>?"
+  options={[
+    "Because RSA-SHA256 is broken and allows signature collisions.",
+    "Because the XML signature only covered the element with ID='good', which was never altered — the vulnerable app failed by reading <NameID> from the whole document instead of the verified reference.",
+    "Because xml-crypto ignores signatures whenever a Response has two Assertion tags.",
+  ]}
+  correctIndex={1}
+  explanation="XML signatures sign specific referenced subtrees (here #good). Leaving #good untouched keeps the signature mathematically valid, so any app that parses the raw document separately from the verified bytes can be tricked into reading an attacker-injected node."
+/>
 
-- **SAML Raider** (Burp): edit, re-sign and generate wrapping attacks.
-- **SAML-tracer** browser extension: view requests and responses.
-- **Dependency scanning** (Dependabot, `npm audit`): SAML library CVEs matter.
-
-## Hardening checklist
-
-- [ ] Maintained library, patched quickly
-- [ ] Signatures required; pinned IdP certificate
-- [ ] Issuer, audience, recipient, time and `InResponseTo` validated
-- [ ] Replay protection
-- [ ] IdP-initiated login disabled unless required
-- [ ] Users keyed on IdP plus a stable ID, not email alone
-- [ ] Certificate rotation planned
-
----
-
-**Next:** [Part 3: OIDC](/tutorials/cloud-app-security/03-oidc)
+**Why we aren't done yet:** SAML works well for enterprise browser SSO, but XML is painful for mobile apps, SPAs, and APIs — and SAML has no clean way to grant limited API permissions. Next up, let's build **OpenID Connect (OIDC)** on top of OAuth 2.0!

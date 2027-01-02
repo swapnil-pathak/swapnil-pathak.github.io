@@ -1,12 +1,12 @@
 ---
 title: 'LDAP and Kerberos'
-series: Cloud App Security
+series: Authentication & Cloud Identity
 seriesSlug: cloud-app-security
 chapter: Enterprise identity
 order: 1
 level: Intermediate
-summary: 'Why directories and tickets replaced per-app passwords, and how LDAP injection works.'
-date: '2027-01-04'
+summary: 'Learn why companies moved from per-app passwords to central directories and Kerberos tickets — then try LDAP injection interactively.'
+date: '2026-12-27'
 tier: free
 tags:
   - authentication
@@ -17,61 +17,143 @@ tags:
 draft: true
 ---
 
-## Background: how we got here
+In our first session together, we are going back to the problem that started all of enterprise authentication: **what happens when a company has 50 internal apps and every single one keeps its own `users` table?**
 
-**What came before:** every application kept its own user table and passwords.
+<EvolutionBridge
+  previous="Per-app passwords"
+  current="LDAP & Kerberos"
+  next="SAML 2.0"
+  securityGap="When every app stores its own password table, users reuse the same password across all 50 apps, ex-employees keep forgotten accounts open for months, and compromising one low-value internal tool exposes passwords for payroll and production. Even centralizing passwords in LDAP still requires every app to handle the user's raw password during bind."
+  devReality="Every engineering team was rebuilding login forms, password hashing, reset flows, and account lockouts from scratch — and spending hours answering IT tickets to sync user roles across dozens of databases."
+  whatChanges="LDAP gives every app one central directory to query, and Kerberos goes a step further by issuing short-lived cryptographic tickets from a central Key Distribution Center (KDC) so individual apps never see the password at all."
+  stillOpen="Kerberos assumes the user, the app, and the KDC all live on the same trusted corporate network. The moment a company adopts external SaaS over the public internet, that assumption breaks."
+/>
 
-**Why it wasn't enough:**
+<PlainEnglishExplainer
+  title="Explain it simply: LDAP vs. Kerberos"
+  analogy="Imagine an amusement park. LDAP is the central employee phonebook: every ride attendant calls the main office and asks, 'Does Alice work here, and does her password match?' Kerberos is a wristband booth at the entrance: you show your ID once at the gate, get a stamped wristband (a ticket), and every ride just checks the wristband without ever asking for your password."
+  takeaway="LDAP centralizes user accounts (but apps still touch your password); Kerberos hands out short-lived cryptographic tickets so individual apps never see your password at all."
+/>
 
-- Ten apps meant ten passwords, which people reused.
-- Removing a leaver meant finding every account.
-- **LDAP** centralized accounts, but each app still collects the password and *binds* to the directory, so one compromised app exposes it.
-
-**What this adds:** **Kerberos**, used by Active Directory, issues time-limited tickets, so services never see the password.
-
-**What it leaves open:** clients and services must reach a key distribution center and share a trust setup. That fits a corporate network, not SaaS on the internet.
-
-```mermaid
-flowchart TD
-    N0["Passwords in every app"] --> N1["LDAP and Kerberos"] --> N2["SAML"]
-    style N1 stroke-width:4px
-```
-
-## The basics
+## How Kerberos actually works (diagram + interactive walkthrough)
 
 ```mermaid
 sequenceDiagram
-    participant U as User
-    participant K as KDC
-    participant S as Service
-    U->>K: Authenticate
-    K->>U: Ticket-granting ticket (TGT)
-    U->>K: TGT, request service ticket
-    K->>U: Service ticket
-    U->>S: Service ticket (no password)
+    participant U as User Machine
+    participant K as KDC (Auth + Ticket Server)
+    participant S as Internal Service
+    U->>K: 1. AS-REQ (pre-auth timestamp, no raw password)
+    K-->>U: 2. AS-REP (Ticket-Granting Ticket)
+    U->>K: 3. TGS-REQ (TGT + target service name)
+    K-->>U: 4. TGS-REP (Service Ticket locked to S)
+    U->>S: 5. AP-REQ (Service Ticket only)
+    S-->>U: 6. Access granted (S never calls K)
 ```
 
-## Developer: build it
-### LDAP login
+Click through the five hops below to inspect what crosses the wire at each step:
+
+<FlowExplorer
+  title="Inside a Kerberos login"
+  steps={[
+    {
+      title: 'Ask KDC to log in',
+      from: 'User (alice)',
+      to: 'KDC (Auth Server)',
+      payload: 'AS-REQ: principal=alice@LAB.LOCAL, pre-auth timestamp encrypted with alice key',
+      detail: 'Your machine proves you know your password by encrypting the current timestamp with a key derived from your password — the raw password never crosses the wire.',
+      attackNote: 'If an account has Kerberos pre-authentication disabled, an attacker can ask for a ticket for that user without proving anything and crack it offline (AS-REP roasting).',
+    },
+    {
+      title: 'Receive the TGT',
+      from: 'KDC (Auth Server)',
+      to: 'User (alice)',
+      payload: 'AS-REP: Ticket-Granting Ticket (TGT) encrypted with krbtgt secret + session key',
+      detail: 'The KDC hands back a Ticket-Granting Ticket (TGT) — think of it as your park wristband. Only the KDC can read inside it because it is encrypted with the master krbtgt key.',
+      attackNote: 'If an attacker steals the krbtgt hash from a Domain Controller, they can forge a TGT for any user (even Domain Admin) for years. That is a Golden Ticket attack.',
+    },
+    {
+      title: 'Ask for a service ticket',
+      from: 'User (alice)',
+      to: 'KDC (Ticket Granting Server)',
+      payload: 'TGS-REQ: TGT + target service = HTTP/web.lab.local',
+      detail: 'Now you want to open an internal web app. Instead of typing your password again, your machine shows the TGT to the KDC and asks for a pass specifically for HTTP/web.lab.local.',
+    },
+    {
+      title: 'Receive service ticket',
+      from: 'KDC (Ticket Granting Server)',
+      to: 'User (alice)',
+      payload: 'TGS-REP: Service Ticket encrypted with HTTP/web.lab.local secret key',
+      detail: 'The KDC mints a ticket locked with the web server’s own secret key and hands it back to you.',
+      attackNote: 'Because any authenticated user can request a service ticket for any service, weak service account passwords can be cracked offline with hashcat — that is Kerberoasting.',
+    },
+    {
+      title: 'Present ticket to app',
+      from: 'User (alice)',
+      to: 'Service (HTTP/web.lab.local)',
+      payload: 'AP-REQ: Service Ticket + fresh authenticator',
+      detail: 'The web server decrypts the ticket with its own key, sees that the KDC vouched for alice, and lets you in — without ever seeing alice’s password or calling the KDC!',
+    },
+  ]}
+/>
+
+## Hands-on: let's build an LDAP login together
+
+We are going to spin up a free, pre-populated OpenLDAP container (the Futurama Planet Express directory) and write a tiny Node.js script that logs in a user the right way. Follow each step and check it off as you go.
+
+<LabStep
+  id="part1-ldap-docker"
+  step={1}
+  title="Start a local OpenLDAP directory and install ldapts"
+  why="Instead of configuring an LDAP server from scratch, this Docker image boots a ready-made directory on port 10389 with sample users like fry and leela. ldapts is the modern TypeScript/Node LDAP client we will use to talk to it."
+  expect="Docker pulls the image and prints OpenLDAP startup logs. Leave that terminal running and open a second terminal for the next step."
+>
+
 ```bash
 docker run --rm -p 127.0.0.1:10389:10389 ghcr.io/rroemhild/docker-test-openldap:master
-npm install ldapts
 ```
 
-`ldap.mjs` (test user `fry`, password `fry`):
+In a second terminal, install the client library:
+
+```bash
+npm init -y && npm install ldapts
+```
+
+</LabStep>
+
+<LabStep
+  id="part1-ldap-script"
+  step={2}
+  title="Write ldap.mjs to look up a user and verify their password"
+  why="LDAP login is a two-step dance: first our app binds with a low-privilege service account to find the user's full Distinguished Name (DN), then it attempts a second bind *as that user* using the password they typed. Notice we use EqualityFilter instead of string concatenation so special characters like * are safely escaped."
+  expect="Running node ldap.mjs fry fry prints 'signed in'. Running with a wrong password or empty password throws an error and fails closed."
+>
+
+Save this as `ldap.mjs`:
 
 ```js
 import { Client, EqualityFilter } from 'ldapts';
 
+// 1. Read username and password from the CLI; reject empty strings so LDAP never allows an anonymous/empty bind
 const [user, password] = process.argv.slice(2);
-if (!user || !password) throw new Error('username and password required'); // blocks empty binds
-const client = new Client({ url: 'ldap://127.0.0.1:10389' }); // lab only: use ldaps://
+if (!user || !password) throw new Error('username and password required');
+
+// 2. Connect to our local lab directory (in production, always use ldaps:// so passwords aren't sent in cleartext)
+const client = new Client({ url: 'ldap://127.0.0.1:10389' });
+
 try {
-  await client.bind('cn=admin,dc=planetexpress,dc=com', 'GoodNewsEveryone'); // public test credential
+  // 3. Bind as the app's lookup account so we can search the directory tree
+  await client.bind('cn=admin,dc=planetexpress,dc=com', 'GoodNewsEveryone'); // public lab credential
+
+  // 4. Safely search for uid === user using a structured EqualityFilter (prevents LDAP injection)
   const { searchEntries } = await client.search('ou=people,dc=planetexpress,dc=com', {
-    scope: 'sub', filter: new EqualityFilter({ attribute: 'uid', value: user }),
+    scope: 'sub',
+    filter: new EqualityFilter({ attribute: 'uid', value: user }),
   });
+
+  // 5. Require exactly one match — never accept 0 or multiple matches
   if (searchEntries.length !== 1) throw new Error('login failed');
+
+  // 6. Verify the password by binding directly as that user's Distinguished Name (DN)
   await client.bind(searchEntries[0].dn, password);
   console.log('signed in');
 } finally {
@@ -79,10 +161,25 @@ try {
 }
 ```
 
-### Kerberos realm
+Test it:
+
+```bash
+node ldap.mjs fry fry
+```
+
+</LabStep>
+
+<LabStep
+  id="part1-kerberos-lab"
+  step={3}
+  title="Optional: mint a real Kerberos ticket in a throwaway Ubuntu container"
+  why="Seeing kinit, kvno, and klist work live makes Kerberos click forever. Here we create a tiny realm called LAB.LOCAL, add user alice and service HTTP/web.lab.local, start the KDC, and request both a TGT and a service ticket."
+  expect="klist shows two tickets in your cache: krbtgt/LAB.LOCAL@LAB.LOCAL (your TGT) and HTTP/web.lab.local@LAB.LOCAL (your service ticket)."
+>
+
 ```bash
 docker run -it --rm ubuntu:24.04 bash
-# inside the container
+# Inside the container:
 apt update && DEBIAN_FRONTEND=noninteractive apt install -y krb5-kdc krb5-admin-server krb5-user
 cat > /etc/krb5.conf <<K
 [libdefaults]
@@ -92,28 +189,81 @@ cat > /etc/krb5.conf <<K
   kdc = localhost
  }
 K
-kdb5_util create -s -r LAB.LOCAL -P 'lab-master-pass'
-kadmin.local -q "addprinc -pw alicepass alice"
-kadmin.local -q "addprinc -randkey HTTP/web.lab.local"
-krb5kdc
+kdb5_util create -s -r LAB.LOCAL -P 'lab-master-pass'       # Create the KDC database and krbtgt master key
+kadmin.local -q "addprinc -pw alicepass alice"              # Add human user alice
+kadmin.local -q "addprinc -randkey HTTP/web.lab.local"      # Add web service with a strong random key
+krb5kdc                                                     # Start the KDC daemon
 echo alicepass | kinit alice && kvno HTTP/web.lab.local && klist
 ```
 
-## Security: break it
-**LDAP injection:** replace the filter with the string `` `(uid=${user})` ``. Now `node ldap.mjs 'fr*' fry` signs in without knowing the full username, because `*` acts as a wildcard. Restore the filter object and confirm the same command fails.
+</LabStep>
 
-| Attack | Idea | Defense |
+## Hands-on: now let's break it (LDAP injection)
+
+What happens if a developer skips `EqualityFilter` and builds the LDAP search string with template literals like `` `(uid=${user})` ``? Try it right here in the browser first — click **Wildcard: `fr*`** and toggle between vulnerable and safe mode.
+
+<SecuritySandbox mode="ldap-injection" />
+
+<LabStep
+  id="part1-ldap-break"
+  step={4}
+  title="Reproduce the wildcard bypass in your local ldap.mjs"
+  why="Changing one line lets you see why string interpolation in LDAP is just like SQL injection. With a raw string filter, * becomes a wildcard that matches fry even when the attacker doesn't know the full username."
+  expect="With the raw string filter, node ldap.mjs 'fr*' fry prints 'signed in'. Once you restore EqualityFilter, the exact same command throws 'login failed'."
+>
+
+Temporarily replace line 14 of `ldap.mjs`:
+
+```js
+// Vulnerable: raw string interpolation lets * act as a wildcard
+filter: `(uid=${user})`,
+```
+
+Run the attack, then restore `new EqualityFilter({ attribute: 'uid', value: user })` and verify it fails:
+
+```bash
+node ldap.mjs 'fr*' fry
+```
+
+</LabStep>
+
+## Other real-world attacks worth knowing
+
+| Attack | What the attacker actually does | How you stop it |
 |---|---|---|
-| Anonymous or empty-password bind | "Success" without proof | Reject empty values, disable anonymous bind |
-| Cleartext LDAP | Sniff the password | LDAPS or StartTLS |
-| Kerberoasting | Crack a service ticket offline | Long random or managed service passwords, AES |
-| AS-REP roasting | Accounts without pre-authentication | Require pre-authentication |
-| Golden ticket | Forge tickets with the `krbtgt` key | Protect domain controllers, rotate `krbtgt` |
+| Empty / anonymous bind | Sends an empty password hoping the directory treats it as a valid anonymous bind | Reject empty inputs in code and disable anonymous bind on the directory |
+| Cleartext LDAP | Sniffs passwords on the internal network on port 389 | Always use `ldaps://` (TLS) or StartTLS |
+| Kerberoasting | Requests service tickets for accounts with weak passwords and cracks them offline with `hashcat` | Use long random keys (like `-randkey` above) or managed service accounts |
+| AS-REP roasting | Targets accounts with pre-authentication turned off | Keep Kerberos pre-authentication required |
+| Golden ticket | Steals the `krbtgt` hash from a Domain Controller to forge arbitrary TGTs | Lock down Domain Controllers and rotate `krbtgt` |
 
-**Tools (own AD lab only):** ldapsearch, Impacket, BloodHound, hashcat, Wireshark.
+<SystemDesignCard
+  title="System design: when LDAP & Kerberos fit (and when they don't)"
+  statefulness="Stateful central directory / KDC"
+  latency="Fast on LAN (tickets cached locally)"
+  bestFit="Internal corporate / Active Directory networks"
+  useWhen={[
+    "You run on-prem Windows / Linux fleets joined to Active Directory and need seamless corporate LAN single sign-on.",
+    "Legacy internal apps require a standard directory lookup (always over LDAPS or StartTLS).",
+    "You need centralized offboarding and group membership as the source of truth behind an IdP.",
+  ]}
+  avoidWhen={[
+    "External customers, mobile apps, or public internet SaaS need to sign in (use OIDC or SAML instead).",
+    "You would have to expose port 389/636 or a Domain Controller across untrusted network boundaries.",
+    "Cloud-native microservices need fine-grained cloud resource permissions (use IAM roles or mTLS).",
+  ]}
+  scalingNote="In modern cloud architectures, Active Directory / LDAP usually stays tucked behind an Identity Provider (Okta, Entra ID, Keycloak) that bridges corporate identities outward via SAML or OIDC."
+/>
 
-**Checklist:** tiered admin accounts; least-privilege bind account; monitor unusual ticket requests (Windows event 4769).
+<SpotTheBug
+  question="In our Kerberos lab, why did we create HTTP/web.lab.local with -randkey instead of a human-chosen password like WebServer2026?"
+  options={[
+    "Because Kerberos refuses to start if a service has a password shorter than 32 characters.",
+    "Because any logged-in user can request a service ticket encrypted with that service's key and crack a weak password offline (Kerberoasting).",
+    "Because -randkey automatically enables LDAPS encryption on port 636.",
+  ]}
+  correctIndex={1}
+  explanation="In Kerberos, any authenticated user can ask the KDC for a service ticket (TGS-REP) for a registered service. Because that ticket is encrypted with the service's key, an attacker can take it offline and brute-force weak passwords with hashcat — a long random key makes offline cracking infeasible."
+/>
 
----
-
-**Next:** [Part 2: SAML](/tutorials/cloud-app-security/02-saml)
+**Why we aren't done yet:** Kerberos is great inside one corporate network, but it breaks down the moment a company wants employees to log into external SaaS apps over the internet. In our next session, let's see how **SAML 2.0** solved cross-company single sign-on — and how a tiny XML parsing mistake breaks it wide open.

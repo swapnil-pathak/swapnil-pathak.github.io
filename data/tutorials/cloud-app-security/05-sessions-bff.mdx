@@ -1,12 +1,12 @@
 ---
 title: 'Sessions, Cookies and the Backend-for-Frontend'
-series: Cloud App Security
+series: Authentication & Cloud Identity
 seriesSlug: cloud-app-security
 chapter: Protecting the login
 order: 5
 level: Intermediate
-summary: 'Keep tokens on the server with a Backend-for-Frontend and defend the session.'
-date: '2027-02-01'
+summary: 'Learn why keeping JWTs in browser storage breaks down, build a Backend-for-Frontend step by step, and exploit session fixation interactively.'
+date: '2026-12-27'
 tier: free
 tags:
   - sessions
@@ -17,44 +17,100 @@ tags:
 draft: true
 ---
 
-## Background: how we got here
+In Session 4, we verified JWTs on our Lambda API. That worked great on the server — so why did the security community suddenly turn around and tell frontend teams to **bring server-side sessions back**?
 
-**What came before:** single-page apps received JWTs and often kept them in browser storage.
+<EvolutionBridge
+  previous="JWTs in the browser (SPAs)"
+  current="Sessions & the BFF"
+  next="Passkeys & WebAuthn"
+  securityGap="When a single-page app stores access or refresh tokens in localStorage or JavaScript memory, any single XSS bug (or compromised third-party npm analytics script) can silently steal the raw JWT and replay it from an attacker's machine long after the user closes the tab. Worse, you cannot revoke a stateless JWT immediately on logout."
+  devReality="Frontend devs were forced to manage OAuth callbacks, PKCE, silent token refreshes, and CORS headaches inside browser JavaScript — while still needing a backend anyway for API aggregation and secrets."
+  whatChanges="The Backend-for-Frontend (BFF) moves the entire OIDC token exchange and token storage back onto a lightweight server. The browser only ever receives an opaque HttpOnly, SameSite session cookie — and destroying that session revokes access immediately."
+  stillOpen="A BFF protects tokens after login, but your session is still only as strong as the login step that created it — and passwords plus SMS/TOTP codes can still be phished in real time."
+/>
 
-**Why it wasn't enough:**
+<PlainEnglishExplainer
+  title="Explain it simply: what a Backend-for-Frontend (BFF) does"
+  analogy="Think of a coat check at a theater. Instead of carrying your passport and house keys into a crowded room where a pickpocket could swipe them (storing JWTs in browser localStorage), you hand them to the coat-check attendant behind the counter (the BFF) and take a plastic claim tag (an HttpOnly cookie). Whenever you need something from your coat, the attendant fetches it for you — your valuables never enter the crowd."
+  takeaway="Keep OAuth tokens on your server and give the browser only an HttpOnly session cookie it cannot read from JavaScript."
+/>
 
-- Any injected script could read and export the tokens.
-- Signed tokens stay valid until they expire, even after logout.
-
-**What this adds:** the **Backend-for-Frontend** keeps tokens on the server and gives the browser only an `HttpOnly` session cookie. It reuses the older session idea on purpose.
-
-**What it leaves open:** the session is only as strong as the login that created it, and passwords can be phished.
-
-```mermaid
-flowchart TD
-    N0["JWT in the browser"] --> N1["Sessions and BFF"] --> N2["Passkeys"]
-    style N1 stroke-width:4px
-```
-
-## The basics
+## The BFF request lifecycle (diagram + interactive walkthrough)
 
 ```mermaid
 flowchart LR
-    B[Browser] -->|HttpOnly cookie| F[BFF]
-    F -->|code + PKCE| I[Cognito]
-    F -->|access token| A[API]
+    B["Browser (HttpOnly Cookie Only)"] -->|"1. Cookie + /api/me"| F["BFF Server (Holds OAuth Tokens)"]
+    F -->|"2. OIDC Code + PKCE"| I["Cognito (IdP)"]
+    F -->|"3. Authorization: Bearer JWT"| A["Backend API"]
 ```
 
-## Developer: build it
-Reuses the Part 3 app client and Part 4 API.
+Click through the 4 steps below to see how your browser talks to the BFF while the BFF handles OIDC and Bearer tokens behind the scenes:
+
+<FlowExplorer
+  title="How the BFF shields tokens from the browser"
+  steps={[
+    {
+      title: 'Start OIDC at the BFF',
+      from: 'Browser',
+      to: 'BFF (/login)',
+      payload: 'GET /login → BFF stores { verifier, state, nonce } in server session, 302 → Cognito',
+      detail: 'The browser never touches PKCE verifiers or client secrets. The BFF creates the single-use flow values on the server and sends the browser to Cognito.',
+    },
+    {
+      title: 'Exchange code & rotate session ID',
+      from: 'Cognito → Browser',
+      to: 'BFF (/callback)',
+      payload: 'GET /callback?code=...&state=... → BFF swaps code, calls req.session.regenerate(), sets HttpOnly cookie',
+      detail: 'After verifying state, nonce, and PKCE, the BFF immediately throws away the pre-login session ID and generates a brand-new one (preventing session fixation), then stores access_token on the server.',
+      attackNote: 'If you forget req.session.regenerate() after login, an attacker who planted a known session cookie before login inherits Alice’s authenticated session!',
+    },
+    {
+      title: 'Browser calls BFF with cookie',
+      from: 'Browser',
+      to: 'BFF (/api/me)',
+      payload: 'GET /api/me  Cookie: connect.sid=s%3A9f3b... (HttpOnly, SameSite=Lax)',
+      detail: 'The browser automatically attaches the HttpOnly cookie. Client-side JavaScript cannot read document.cookie to export the token.',
+    },
+    {
+      title: 'BFF attaches Bearer token to API',
+      from: 'BFF',
+      to: 'Lambda API (/me)',
+      payload: 'GET /me  Authorization: Bearer <access_token from server session>',
+      detail: 'The BFF looks up the session on the server, attaches the real Cognito Bearer token to the backend API call, and streams the JSON response back to the browser.',
+    },
+  ]}
+/>
+
+## Hands-on: let's build the BFF step by step
+
+We will reuse the Cognito app client from Session 3 and the Lambda API from Session 4.
+
+<LabStep
+  id="part5-bff-setup"
+  step={1}
+  title="Install Express, express-session, and openid-client"
+  why="express-session manages the opaque browser cookie and server-side session map; openid-client handles the OIDC PKCE + state + nonce handshake cleanly."
+  expect="Dependencies install cleanly and your ISSUER, CLIENT_ID, and API_URL environment variables are exported."
+>
 
 ```bash
 npm install express@5 express-session openid-client@6
-export ISSUER=... CLIENT_ID=... API_URL=<ApiUrl>
-node bff.mjs   # open http://localhost:3000/login
+export ISSUER=https://cognito-idp.<region>.amazonaws.com/$POOL
+export CLIENT_ID=<ClientId>
+export API_URL=<ApiUrl>
 ```
 
-`bff.mjs`:
+</LabStep>
+
+<LabStep
+  id="part5-bff-code"
+  step={2}
+  title="Write bff.mjs with single-use flow state, nonce checks, and session regeneration"
+  why="Look closely at four subtle security details inside /callback and /logout: (1) we delete req.session.flow before exchanging the code so it is strictly single-use, (2) we check expectedNonce, (3) we regenerate the session ID and explicitly call req.session.save() before redirecting, and (4) /logout checks the Origin header to stop cross-site logout CSRF."
+  expect="Open http://localhost:3000/login in your browser, sign in as alice@example.com, and you land on /api/me seeing your sub JSON — while DevTools Application → Local Storage is completely empty."
+>
+
+Save `bff.mjs`:
 
 ```js
 import crypto from 'node:crypto';
@@ -63,14 +119,20 @@ import session from 'express-session';
 import * as client from 'openid-client';
 
 const origin = 'http://localhost:3000';
-const config = await client.discovery(new URL(process.env.ISSUER),
-  process.env.CLIENT_ID, undefined, client.None());
+const config = await client.discovery(
+  new URL(process.env.ISSUER), process.env.CLIENT_ID, undefined, client.None()
+);
+
 const app = express();
+// 1. Server-side session with HttpOnly + SameSite=Lax cookie (add secure: true on HTTPS)
 app.use(session({
-  secret: crypto.randomBytes(32).toString('hex'), resave: false, saveUninitialized: false,
-  cookie: { httpOnly: true, sameSite: 'lax', maxAge: 15 * 60_000 }, // secure: true on HTTPS
+  secret: crypto.randomBytes(32).toString('hex'),
+  resave: false,
+  saveUninitialized: false,
+  cookie: { httpOnly: true, sameSite: 'lax', maxAge: 15 * 60_000 },
 }));
 
+// 2. Start login: create PKCE verifier, state, and nonce on the server
 app.get('/login', async (req, res) => {
   const verifier = client.randomPKCECodeVerifier();
   const state = client.randomState();
@@ -83,14 +145,18 @@ app.get('/login', async (req, res) => {
   }).href);
 });
 
+// 3. Finish login: consume flow once, swap code, regenerate session ID, then save before redirecting
 app.get('/callback', async (req, res) => {
   const flow = req.session.flow;
   delete req.session.flow; // single use
   if (!flow) return res.sendStatus(400);
   try {
-    const tokens = await client.authorizationCodeGrant(config, new URL(req.originalUrl, origin),
-      { pkceCodeVerifier: flow.verifier, expectedState: flow.state, expectedNonce: flow.nonce });
-    req.session.regenerate((err) => { // new ID after login
+    const tokens = await client.authorizationCodeGrant(config, new URL(req.originalUrl, origin), {
+      pkceCodeVerifier: flow.verifier,
+      expectedState: flow.state,
+      expectedNonce: flow.nonce,
+    });
+    req.session.regenerate((err) => { // brand-new session ID blocks session fixation
       if (err) return res.sendStatus(500);
       req.session.token = tokens.access_token;
       req.session.save((saveErr) => saveErr ? res.sendStatus(500) : res.redirect('/api/me'));
@@ -98,27 +164,49 @@ app.get('/callback', async (req, res) => {
   } catch { res.sendStatus(401); }
 });
 
+// 4. Proxy API calls using the server-side Bearer token
 app.get('/api/me', async (req, res) => {
   if (!req.session.token) return res.sendStatus(401);
-  const r = await fetch(new URL('me', process.env.API_URL),
-    { headers: { authorization: `Bearer ${req.session.token}` } });
+  const r = await fetch(new URL('me', process.env.API_URL), {
+    headers: { authorization: `Bearer ${req.session.token}` },
+  });
   res.status(r.status).type('json').send(await r.text());
 });
 
+// 5. Destroy server session on POST /logout (never GET!) with an Origin CSRF check
 app.post('/logout', (req, res) => {
-  if (req.get('origin') !== origin) return res.sendStatus(403); // CSRF check
+  if (req.get('origin') !== origin) return res.sendStatus(403);
   req.session.destroy(() => res.clearCookie('connect.sid').sendStatus(204));
 });
 
 app.listen(3000, 'localhost');
 ```
 
-The in-memory store is for labs. Production needs a shared store, refresh handling and IdP logout.
+Run it and visit `http://localhost:3000/login`:
 
-## Security: break it
+```bash
+node bff.mjs
+```
 
-### Exploit it: session fixation (local)
-`fixation.mjs` accepts a session ID chosen by the client and keeps it after login.
+</LabStep>
+
+*(Production note: the default in-memory session store is only for local labs — real deployments use Redis/DynamoDB, token refresh, `secure: true`, and the `__Host-` cookie prefix over HTTPS.)*
+
+## Hands-on: now let's break it (session fixation & XSS limits)
+
+Try the interactive lab right here first: simulate an attacker planting `sid=attacker-chosen`, toggle `req.session.regenerate()` OFF vs ON, and test what an XSS script can steal from `localStorage` vs an `HttpOnly` cookie.
+
+<SecuritySandbox mode="session-fixation" />
+
+<LabStep
+  id="part5-fixation-local"
+  step={3}
+  title="Reproduce session fixation locally with fixation.mjs"
+  why="This 15-line server shows how a tiny mistake — trusting a client-supplied session ID across login — hands the victim's account to an attacker who never knew their password."
+  expect="With default settings, the second curl prints 'alice' using the attacker-chosen cookie. Restarting with FIXED=1 prints 'anonymous' because /login minted a brand-new UUID."
+>
+
+Save `fixation.mjs`:
 
 ```js
 import http from 'node:http';
@@ -129,8 +217,8 @@ const sessions = new Map();
 
 http.createServer((req, res) => {
   let sid = req.headers.cookie?.match(/sid=([\w-]+)/)?.[1];
-  if (req.url === '/login') { // pretend the password was checked
-    if (FIXED || !sid) sid = crypto.randomUUID(); // the fix: always a new ID
+  if (req.url === '/login') { // pretend credentials were verified
+    if (FIXED || !sid) sid = crypto.randomUUID(); // the fix: ALWAYS issue a fresh ID on login
     sessions.set(sid, 'alice');
     return res.writeHead(200, { 'set-cookie': `sid=${sid}; HttpOnly; SameSite=Lax` }).end();
   }
@@ -138,28 +226,44 @@ http.createServer((req, res) => {
 }).listen(4005, '127.0.0.1');
 ```
 
+Run the attack, then re-run with `FIXED=1`:
+
 ```bash
 node fixation.mjs &
+sleep 0.5
 curl -s -H 'Cookie: sid=attacker-chosen' http://127.0.0.1:4005/login   # victim logs in
-curl -s -H 'Cookie: sid=attacker-chosen' http://127.0.0.1:4005/me      # prints alice
+curl -s -H 'Cookie: sid=attacker-chosen' http://127.0.0.1:4005/me      # prints alice!
 ```
 
-**Mitigate:** issue a new session ID at login (`req.session.regenerate` in the BFF). Restart with `FIXED=1` and the attacker sees `anonymous`.
+</LabStep>
 
-| Attack | Test | Defense |
-|---|---|---|
-| Token theft by XSS | Search browser storage | Tokens stay server-side |
-| Session fixation | Compare cookie before and after login | Regenerate ID |
-| CSRF | POST `/logout` from another origin | SameSite, origin check or CSRF token |
-| Cookie theft | Copy the cookie to another browser | Short lifetime, revocation, re-authentication |
-| Logout | Reuse the old cookie | 401 |
+<SystemDesignCard
+  title="System design: when to put a BFF in front of your web app"
+  statefulness="Stateful session store (Redis / DynamoDB)"
+  latency="+1 hop (BFF proxy + sub-ms Redis lookup)"
+  bestFit="Browser SPAs & full-stack web apps calling APIs"
+  useWhen={[
+    "Your browser app talks to OAuth-protected APIs and you want zero raw access/refresh tokens exposed to browser JavaScript.",
+    "You need instant server-side logout and centralized refresh-token rotation.",
+    "You already have a Next.js, Express, or API gateway layer that can own the HttpOnly session cookie.",
+  ]}
+  avoidWhen={[
+    "You are serving a purely public static site with no authenticated API calls.",
+    "Clients are native mobile apps or CLI tools (use OS Keychain / Keystore + OIDC PKCE directly — browsers are where XSS lives).",
+    "You haven't planned a shared session store (in-memory sessions break as soon as you run 2+ containers behind a load balancer).",
+  ]}
+  scalingNote="Horizontal scaling is straightforward once sessions live in Redis or DynamoDB (or encrypted stateless cookies for small payloads). Put the BFF on the exact same root domain as your frontend so SameSite=Lax/Strict and __Host- cookies work seamlessly without CORS gymnastics."
+/>
 
-A BFF protects tokens, but **XSS can still send requests as the user** while the page is open. Fix XSS and add a Content Security Policy.
+<SpotTheBug
+  question="Your team switches from storing JWTs in localStorage to a BFF with HttpOnly cookies. A teammate says: 'Great, now XSS cannot hurt our users at all.' Is that true?"
+  options={[
+    "Yes — HttpOnly completely prevents XSS scripts from interacting with the backend.",
+    "No — HttpOnly stops XSS from exporting the raw token to an attacker's server, but an injected script running in the victim's tab can still call your BFF's /api/* endpoints as the user while the page is open.",
+    "Yes, as long as SameSite=Lax is also set.",
+  ]}
+  correctIndex={1}
+  explanation="A BFF drastically cuts blast radius by keeping OAuth tokens out of JS so attackers cannot exfiltrate them for offline reuse. However, XSS in the same origin can still trigger authenticated fetch() requests while the tab is open — so you still need XSS prevention and a Content Security Policy."
+/>
 
-**Tools:** Burp Suite, OWASP ZAP, DevTools.
-
-**Checklist:** `HttpOnly`, `Secure`, `SameSite`, `__Host-` prefix on HTTPS; idle and absolute timeouts; state-changing actions never use GET.
-
----
-
-**Next:** [Part 6: Passkeys](/tutorials/cloud-app-security/06-passkeys)
+**Why we aren't done yet:** We locked down tokens and sessions after login — but what if an attacker tricks the user into typing their password and 6-digit MFA code into a look-alike phishing page? Next session: **Passkeys and WebAuthn**, where the browser itself refuses to be phished!

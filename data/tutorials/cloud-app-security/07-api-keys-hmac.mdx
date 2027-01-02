@@ -1,12 +1,12 @@
 ---
 title: 'API Keys and HMAC Request Signing'
-series: Cloud App Security
+series: Authentication & Cloud Identity
 seriesSlug: cloud-app-security
 chapter: Software identity
 order: 7
 level: Intermediate
-summary: 'Sign requests with HMAC and stop replay and tampering.'
-date: '2027-02-15'
+summary: 'Move from human credentials to machine auth: build a replay-resistant HMAC request signer step by step, and tamper with real Web Crypto signatures live.'
+date: '2026-12-27'
 tier: free
 tags:
   - api-security
@@ -17,43 +17,88 @@ tags:
 draft: true
 ---
 
-## Background: how we got here
+Up through Session 6, every authentication scheme assumed a **human** sitting in front of a browser. So what happened when teams first started writing automation scripts, billing webhooks, and backend-to-backend integrations?
 
-**What came before:** everything so far assumes a person. Scripts often logged in with a human's username and password.
+<EvolutionBridge
+  previous="Human passwords & browser logins"
+  current="API Keys & HMAC Signing"
+  next="mTLS & Workload Identity"
+  securityGap="Early scripts hardcoded an engineer's username and password right into source code — meaning you couldn't scope or revoke the script without locking out the person. Plain static API keys improved ownership, but anyone who intercepts or reads a static key from logs can replay it indefinitely."
+  devReality="Headless scripts, webhooks (like Stripe or GitHub), and server-to-server jobs have no browser, no cookies, and no human to tap a passkey — they needed a lightweight auth header that works with plain HTTP and zero extra infrastructure."
+  whatChanges="API keys give each program its own revocable identity, and HMAC signing proves the caller holds the secret *without ever sending the secret over the wire* — while detecting any modification to the path, timestamp, or body."
+  stillOpen="HMAC still relies on a shared secret that both client and server must store, distribute, and rotate — if the server's secret database leaks, attackers can impersonate every client."
+/>
 
-**Why it wasn't enough:**
+<PlainEnglishExplainer
+  title="Explain it simply: API key vs. HMAC request signing"
+  analogy="A plain API key is like writing your club membership number on a postcard: anyone who glances at the postcard can copy the number and walk in as you. HMAC signing is like sealing the envelope with a unique wax stamp calculated from BOTH your secret stamp AND the exact text of the letter (plus today's date and a serial number). If someone changes '$10' to '$9999' or mails a photocopy tomorrow, the seal no longer matches."
+  takeaway="Never send the shared secret on every request when integrity matters — sign the method, path, timestamp, nonce, and body hash with HMAC-SHA256."
+/>
 
-- A person's credential ended up in code.
-- It couldn't be scoped or revoked without affecting the person.
-
-**What this adds:** **API keys** give each program its own secret. **HMAC signing** proves possession without sending the secret and detects tampering.
-
-**What it leaves open:** both sides hold the same secret, and someone has to distribute and rotate it.
-
-```mermaid
-flowchart TD
-    N0["Shared human passwords"] --> N1["API keys and HMAC"] --> N2["mTLS"]
-    style N1 stroke-width:4px
-```
-
-## The basics
+## How HMAC request signing works (diagram + walkthrough)
 
 ```mermaid
 sequenceDiagram
-    participant C as Client
-    participant S as Server
-    C->>C: HMAC(secret, method, path, time, nonce, body hash)
-    C->>S: Request + key ID + signature
-    S->>S: Check time, recompute, compare, reject reused nonce
+    participant C as Client Service
+    participant S as Server API
+    C->>C: 1. sig = HMAC(secret, method + path + time + nonce + SHA256(body))
+    C->>S: 2. POST /pay + x-key-id + x-time + x-nonce + x-signature
+    S->>S: 3. Check freshness (<60s) & strict 64-hex format
+    S->>S: 4. Recompute HMAC & timingSafeEqual()
+    S->>S: 5. Reject if nonce already seen (409)
+    S-->>C: 6. 200 OK
 ```
 
-| Method | Good for | Limit |
-|---|---|---|
-| API key | Identifying a project, simple integrations | Replayable if stolen |
-| HMAC | Webhooks, server to server | Both sides hold the secret |
+Click through the 4 steps below to see what goes into a tamper-proof HMAC signature:
 
-## Developer: build it
-`server.mjs` (Node built-ins only):
+<FlowExplorer
+  title="How tamper-proof HMAC verification works"
+  steps={[
+    {
+      title: 'Canonicalize & sign on client',
+      from: 'Client Service',
+      to: 'Local crypto module',
+      payload: 'sig = HMAC_SHA256(secret, "POST\\n/pay\\n1798300000\\n<uuid-nonce>\\nSHA256(body)")',
+      detail: 'The client signs every security-relevant piece of the request — HTTP method, full path + query, current timestamp, a fresh random nonce, and the SHA-256 hash of the raw body.',
+      attackNote: 'If you only sign the body (leaving out path and timestamp), an attacker can capture one valid POST /pay signature and replay it against POST /refund!',
+    },
+    {
+      title: 'Send headers (never the secret)',
+      from: 'Client Service',
+      to: 'Server',
+      payload: 'POST /pay  x-key-id: demo  x-time: 1798300000  x-nonce: 9a1f...  x-signature: 4f8e...',
+      detail: 'Only the key ID, metadata, and 64-hex-char signature travel across the wire. Even over logs or proxies, the raw API_SECRET is never exposed.',
+    },
+    {
+      title: 'Check freshness, hex format & constant-time MAC',
+      from: 'Server',
+      to: 'HMAC Verifier',
+      payload: '1) |now - time| < 60s  2) /^[0-9a-f]{64}$/i  3) timingSafeEqual(given, expected)',
+      detail: 'The server rejects stale timestamps, enforces strict 64-char hex (stopping Node Buffer.from(..., "hex") silent truncation), recomputes the HMAC, and compares in constant time to avoid timing side channels.',
+    },
+    {
+      title: 'Record nonce to stop replays',
+      from: 'Server',
+      to: 'Nonce Store',
+      payload: 'if seen.has("demo:9a1f...") → 409 Replay  else seen.set("demo:9a1f...", expiry)',
+      detail: 'Even within the 60-second freshness window, storing used nonces per key ID ensures a captured request can only ever be executed once.',
+    },
+  ]}
+/>
+
+## Hands-on: let's build a hardened HMAC server & client
+
+Zero external npm packages needed — this runs purely on Node.js built-ins (`node:http` and `node:crypto`).
+
+<LabStep
+  id="part7-server"
+  step={1}
+  title="Write server.mjs with body-size limit, strict hex check, constant-time compare, and nonce replay guard"
+  why="Notice four real-world edge cases handled cleanly here: (1) capping body reads at 10 KB with an aborted guard stops memory DoS, (2) checking /^[0-9a-f]{64}$/i before Buffer.from(sig, 'hex') blocks Node's quirk where trailing non-hex garbage is silently ignored, (3) crypto.timingSafeEqual prevents timing leaks, and (4) the seen Map blocks replays within the 60-second window."
+  expect="Server listens on 127.0.0.1:4007 once API_SECRET is exported."
+>
+
+Save `server.mjs`:
 
 ```js
 import http from 'node:http';
@@ -61,7 +106,7 @@ import crypto from 'node:crypto';
 
 const secrets = { demo: process.env.API_SECRET };
 if (!secrets.demo) throw new Error('set API_SECRET');
-const seen = new Map(); // nonce -> expiry; use a shared store in production
+const seen = new Map(); // key:nonce -> expiry (use Redis in multi-instance production)
 
 const sha = (d) => crypto.createHash('sha256').update(d).digest('hex');
 
@@ -69,24 +114,31 @@ http.createServer((req, res) => {
   const chunks = [];
   let size = 0;
   let aborted = false;
+
+  // 1. Buffer raw body bytes up to 10 KB (always verify HMAC over exact raw bytes)
   req.on('data', (c) => {
     if ((size += c.length) > 10_000) { aborted = true; req.destroy(); }
     else chunks.push(c);
   });
+
   req.on('end', () => {
     if (aborted) return;
     const { 'x-key-id': id, 'x-time': time, 'x-nonce': nonce, 'x-signature': sig = '' } = req.headers;
+
+    // 2. Look up secret safely (Object.hasOwn prevents __proto__ lookup), check timestamp + strict 64-hex sig
     const secret = Object.hasOwn(secrets, id ?? '') ? secrets[id] : null;
     const fresh = Math.abs(Date.now() - Number(time)) < 60_000;
     if (!secret || !fresh || !nonce || typeof sig !== 'string' || !/^[0-9a-f]{64}$/i.test(sig))
       return res.writeHead(401).end();
 
+    // 3. Recompute HMAC over method, path+query, time, nonce, and body hash; compare in constant time
     const data = [req.method, req.url, time, nonce, sha(Buffer.concat(chunks))].join('\n');
     const expected = crypto.createHmac('sha256', secret).update(data).digest();
     const given = Buffer.from(sig, 'hex');
     if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected))
       return res.writeHead(401).end();
 
+    // 4. Evict expired nonces and reject any replayed nonce
     for (const [n, exp] of seen) if (exp < Date.now()) seen.delete(n);
     if (seen.has(`${id}:${nonce}`)) return res.writeHead(409).end('replay');
     seen.set(`${id}:${nonce}`, Number(time) + 60_000);
@@ -95,7 +147,17 @@ http.createServer((req, res) => {
 }).listen(4007, '127.0.0.1');
 ```
 
-`client.mjs` (sends once, then replays):
+</LabStep>
+
+<LabStep
+  id="part7-client"
+  step={2}
+  title="Write client.mjs to test valid, replayed, and tampered requests"
+  why="Testing all three cases back-to-back proves our server allows the legitimate request once, blocks a verbatim replay with 409, and blocks a modified amount with 401."
+  expect="Running both prints: first 200, replay 409, tampered 401."
+>
+
+Save `client.mjs`:
 
 ```js
 import crypto from 'node:crypto';
@@ -114,17 +176,31 @@ for (const [label, b] of [['first', body], ['replay', body], ['tampered', '{"amo
 }
 ```
 
+Generate a 32-byte secret and run it:
+
 ```bash
 export API_SECRET=$(openssl rand -hex 32)
-node server.mjs & node client.mjs   # first 200, replay 409, tampered 401
+node server.mjs &
+sleep 0.5 && node client.mjs
 ```
 
-For plain API keys, generate at least 32 random bytes, show the key once, and store only its hash.
+</LabStep>
 
-## Security: break it
+## Hands-on: now let's break a body-only signer (live Web Crypto!)
 
-### Exploit it: signing only the body (local)
-`weak.mjs` leaves the path and time out of the signature.
+This sandbox runs **real `crypto.subtle` HMAC-SHA256 right in your browser**. Switch the server to **Weak (body-only HMAC)** and try replaying the request or redirecting `/pay` to `/refund` — then switch back to **Hardened** and test all five attacks!
+
+<SecuritySandbox mode="hmac-signer" />
+
+<LabStep
+  id="part7-weak-local"
+  step={3}
+  title="Run weak.mjs locally to see body-only signing fail on /refund"
+  why="This self-contained script spins up a server that only signs the body, captures one valid POST /pay request, and replays the exact same signature against /pay twice and /refund once — all three succeed!"
+  expect="Prints '200 ran /pay', '200 ran /pay', and '200 ran /refund' using one captured signature."
+>
+
+Save and run `weak.mjs`:
 
 ```js
 import http from 'node:http';
@@ -139,7 +215,7 @@ const server = http.createServer(async (req, res) => {
 }).listen(4008, '127.0.0.1', async () => {
   const body = '{"amount":10}';
   const captured = { method: 'POST', body, headers: { 'x-signature': sign(body) } };
-  for (const path of ['/pay', '/pay', '/refund']) { // original, replay, redirected
+  for (const path of ['/pay', '/pay', '/refund']) { // original, replay, redirected endpoint!
     const r = await fetch(`http://127.0.0.1:4008${path}`, captured);
     console.log(r.status, await r.text());
   }
@@ -147,22 +223,39 @@ const server = http.createServer(async (req, res) => {
 });
 ```
 
-All three succeed with one captured signature.
+```bash
+node weak.mjs
+```
 
-**Mitigate:** sign method, path, query, timestamp, nonce and body hash; compare in constant time; reject reused nonces. `server.mjs` above does this.
+</LabStep>
 
-| Attack | Test | Defense |
-|---|---|---|
-| Leaked key | Scan repos, logs, front-end bundles | Secret scanning, rotation, scoping |
-| Replay | Resend a valid request | Timestamp and nonce |
-| Tampering | Change the body or path | Sign everything that matters |
-| Timing leak | Review for `===` on signatures | Constant-time compare |
-| Brute force | Send many bad keys | Rate limits |
+<SystemDesignCard
+  title="System design: when API keys & HMAC shine"
+  statefulness="Shared secret store + short-TTL nonce cache (Redis)"
+  latency="Microseconds (symmetric SHA-256 HMAC)"
+  bestFit="Inbound webhooks & partner server-to-server APIs"
+  useWhen={[
+    "You deliver or receive webhooks (Stripe, GitHub, Slack style) and must prove payload integrity without running a PKI.",
+    "Partner backends call your API over plain HTTPS and need lightweight, library-free request signing (like AWS SigV4).",
+    "You issue revocable, per-project plain API keys for rate limiting / metering (always hashed at rest, never embedded in frontend JS).",
+  ]}
+  avoidWhen={[
+    "Code runs in an untrusted client (browser SPA, mobile app) — anyone can extract a bundled API secret.",
+    "You manage dozens of internal microservices — distributing and rotating shared secrets across every pair doesn't scale (use mTLS or IAM).",
+    "You cannot tolerate shared-secret blast radius if the server's secret table leaks (asymmetric keys or short-lived OAuth tokens are safer).",
+  ]}
+  scalingNote="HMAC verification is blazingly fast, but replay protection requires a shared TTL store (e.g. Redis SET NX EX 120) across all server instances — and always support dual active secrets per key ID so clients can rotate keys with zero downtime."
+/>
 
-**Tools:** Gitleaks, TruffleHog, Burp Repeater, ffuf.
+<SpotTheBug
+  question="Why did we add /^[0-9a-f]{64}$/i.test(sig) before calling Buffer.from(sig, 'hex') in server.mjs?"
+  options={[
+    "Because SHA-256 outputs base64 unless converted to lowercase hex.",
+    "Because Node's Buffer.from(str, 'hex') silently stops decoding at the first non-hex character, so '<valid64hex>GARBAGE' decodes to the exact same 32 bytes and passes timingSafeEqual unless you validate the string first.",
+    "Because timingSafeEqual crashes on lowercase hex characters.",
+  ]}
+  correctIndex={1}
+  explanation="Always validate input encoding strictly before decoding! Node's hex decoder truncates on invalid characters instead of throwing, which is a classic subtle parsing bug in HMAC verifiers."
+/>
 
-**Checklist:** HTTPS only; no keys in URLs or client apps; per-client keys with expiry; sign query strings; verify webhook signatures against the raw body.
-
----
-
-**Next:** [Part 8: mTLS](/tutorials/cloud-app-security/08-mtls-workload)
+**Why we aren't done yet:** HMAC eliminates passwords on the wire, but **both sides still hold the same shared secret** — if a server's secret table is compromised, attackers can forge requests for every client. In Session 8, let's eliminate shared secrets completely using **Mutual TLS (mTLS)**!

@@ -1,12 +1,12 @@
 ---
 title: 'OAuth for Services and Devices'
-series: Cloud App Security
+series: Authentication & Cloud Identity
 seriesSlug: cloud-app-security
 chapter: Access control
 order: 10
 level: Intermediate
-summary: 'OAuth for jobs and devices, and how device code phishing works.'
-date: '2027-03-08'
+summary: 'Use OAuth client credentials for headless jobs and Device Flow for TVs/CLIs — then see how device code phishing tricks victims right past MFA.'
+date: '2026-12-27'
 tier: free
 tags:
   - oauth
@@ -17,61 +17,132 @@ tags:
 draft: true
 ---
 
-## Background: how we got here
+In Session 9, AWS IAM solved workload auth inside AWS, and back in Session 3, OIDC Authorization Code + PKCE solved login for humans with browsers. Now we hit two very common real-world edge cases where **neither** of those fits.
 
-**What came before:** IAM roles cover workloads calling AWS, and the OIDC code flow covers people with browsers.
+<EvolutionBridge
+  previous="AWS IAM & browser OIDC code flow"
+  current="OAuth Client Credentials & Device Flow"
+  next="API Authorization (BOLA)"
+  securityGap="Without standard flows for non-AWS jobs and browserless devices, developers fell back to copying static API secrets into mobile apps or asking users to type their real password directly onto a TV remote or CLI terminal — exposing passwords to every device."
+  devReality="A nightly billing cron job calling a partner's REST API has no user to redirect, and a smart TV, IoT box, or SSH CLI has no usable browser to render a Cognito or Okta login page."
+  whatChanges="OAuth's Client Credentials grant lets backend services mint short-lived scoped tokens for themselves, and Device Authorization Grant (RFC 8628) lets a browserless device show a short code that the user approves safely on their phone or laptop."
+  stillOpen="Device flow introduces a subtle human attack vector (device code phishing), and even after any caller gets a valid token, your API still hasn't checked whether that caller may touch a specific database record."
+/>
 
-**Why it wasn't enough:**
+<PlainEnglishExplainer
+  title="Explain it simply: Client Credentials vs. Device Flow"
+  analogy="Client Credentials is an employee badge for a delivery robot: there's no customer involved — the robot shows its own credentials at the loading dock and gets a 15-minute pass to drop off packages. Device Flow is how you sign into Netflix on a hotel TV: instead of typing your password with a clunky remote, the TV displays a 6-character code, you open the real login page on your phone, type the code, and the TV automatically unlocks."
+  takeaway="Use Client Credentials when a service acts for itself (no user); use Device Flow only for truly browserless devices — and disable it everywhere else to block device-code phishing."
+/>
 
-- A job calling a non-AWS API has no user.
-- A TV or command-line tool has no convenient browser.
-- Typing a password into the device would expose it.
-
-**What this adds:** OAuth's **client credentials** flow for services and **device flow** for limited devices.
-
-**What it leaves open:** a valid token still doesn't say whether this caller may access this particular record.
-
-```mermaid
-flowchart TD
-    N0["IAM and OIDC"] --> N1["OAuth for services and devices"] --> N2["API authorization"]
-    style N1 stroke-width:4px
-```
-
-## The basics
+## OAuth Device Authorization Flow (diagram + walkthrough)
 
 ```mermaid
 sequenceDiagram
-    participant D as Device
-    participant I as IdP
-    participant P as User phone
-    D->>I: Request device code
-    I->>D: device_code, user_code, URL
-    P->>I: Open URL, enter code, approve
-    D->>I: Poll until approved
-    I->>D: Tokens
+    participant D as TV / CLI Device
+    participant I as Authorization Server (Keycloak)
+    participant P as User Phone / Browser
+    D->>I: 1. POST /auth/device (client_id=tv)
+    I-->>D: 2. device_code + user_code + verification_uri
+    D->>P: 3. Display user_code on screen
+    P->>I: 4. Open URL, enter code, log in + MFA, approve
+    D->>I: 5. Poll POST /token with device_code
+    I-->>D: 6. Access + Refresh tokens
 ```
 
-## Developer: build it
-Use the local Keycloak from Part 2 (realm `lab` and user `alice`). The `--rm` container loses its data when stopped, so recreate the realm if you restarted it. Create two OpenID Connect clients:
+Click through the 4 steps below to see how a TV or CLI gets tokens without ever seeing your password — and notice the exact step where phishers hijack it:
 
-- `job`: client authentication **on**, **Service accounts** enabled.
-- `tv`: client authentication **off**, **OAuth 2.0 Device Authorization Grant** enabled.
+<FlowExplorer
+  title="How Device Flow (RFC 8628) works"
+  steps={[
+    {
+      title: 'Device asks IdP for a code pair',
+      from: 'TV / CLI Device',
+      to: 'Authorization Server (/auth/device)',
+      payload: 'POST /auth/device  client_id=tv',
+      detail: 'The device asks the IdP to start a pending login session. No user has interacted yet.',
+    },
+    {
+      title: 'IdP returns device_code + user_code',
+      from: 'Authorization Server',
+      to: 'TV / CLI Device',
+      payload: '{ device_code: "secret-poll-id", user_code: "ABCD-EFGH", verification_uri: "http://idp/device", interval: 5 }',
+      detail: 'The device keeps device_code private for polling and displays the short user_code and URL on screen.',
+      attackNote: 'An attacker can run this step from their own laptop and send THEIR user_code ("ABCD-EFGH") to a victim over Slack or email!',
+    },
+    {
+      title: 'User approves on a separate browser',
+      from: 'User Phone / Laptop',
+      to: 'Authorization Server',
+      payload: 'User opens real verification_uri, enters ABCD-EFGH, completes login + MFA, clicks Approve',
+      detail: 'Because approval happens on the user’s phone/laptop, the TV never touches their password or passkey.',
+      attackNote: 'Even phishing-resistant MFA won’t stop device-code phishing here because the victim IS logging into the real IdP domain — they just approved the attacker’s code!',
+    },
+    {
+      title: 'Device polling receives the tokens',
+      from: 'TV / CLI Device',
+      to: 'Authorization Server (/token)',
+      payload: 'POST /token  grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code=...',
+      detail: 'Every few seconds the device polls /token (backing off on slow_down) until approval completes and the IdP hands back access and refresh tokens.',
+    },
+  ]}
+/>
+
+## Hands-on: let's build both flows locally with Keycloak
+
+We will reuse the local Keycloak container from Session 2 (remember `--rm` wipes data when stopped, so recreate realm `lab` and user `alice` if you restarted it).
+
+<LabStep
+  id="part10-kc-clients"
+  step={1}
+  title="Create two OIDC clients in Keycloak: job (service) and tv (device)"
+  why="Keeping confidential backend services (client authentication ON) separate from public devices (client authentication OFF) ensures a TV never embeds a secret and a backend job never exposes device flow."
+  expect="You have a client secret from the job client's Credentials tab and Device Authorization Grant enabled ONLY on tv."
+>
+
+In the Keycloak admin console (realm `lab`):
+
+1. Create OIDC client **`job`**: turn **Client authentication** ON and enable **Service accounts roles**. Copy the client secret from the **Credentials** tab.
+2. Create OIDC client **`tv`**: turn **Client authentication** OFF and enable **OAuth 2.0 Device Authorization Grant**.
+
+</LabStep>
+
+<LabStep
+  id="part10-client-creds"
+  step={2}
+  title="Mint a service token with Client Credentials"
+  why="Notice there is no redirect and no user prompt: our backend job exchanges its own client_id and client_secret directly at /token for a short-lived access token."
+  expect="curl prints a JSON payload containing a JWT access_token issued for the service-account-job principal."
+>
 
 ```bash
 BASE=http://localhost:8080/realms/lab/protocol/openid-connect
-
-# Client credentials (copy the secret from the job client's Credentials tab)
 export SECRET=<client-secret>
-curl -s $BASE/token -d grant_type=client_credentials -d client_id=job -d client_secret=$SECRET
+
+curl -s $BASE/token \
+  -d grant_type=client_credentials \
+  -d client_id=job \
+  -d client_secret=$SECRET
 ```
 
-`device.mjs`:
+</LabStep>
+
+<LabStep
+  id="part10-device-script"
+  step={3}
+  title="Write device.mjs to run the RFC 8628 polling loop"
+  why="Look at how the script handles every RFC 8628 edge case cleanly: it exits immediately if /auth/device returns an error (such as when the grant is disabled), respects expires_in, ignores authorization_pending while waiting, and adds 5 seconds to the poll interval if Keycloak sends slow_down."
+  expect="Running node device.mjs prints a URL and user code. After you open the URL, enter the code, and sign in as alice, the terminal prints 'approved'."
+>
+
+Save `device.mjs`:
 
 ```js
 const base = 'http://localhost:8080/realms/lab/protocol/openid-connect';
 const post = async (path, data) =>
   (await fetch(base + path, { method: 'POST', body: new URLSearchParams(data) })).json();
 
+// 1. Request a device_code + human-friendly user_code
 const start = await post('/auth/device', { client_id: 'tv' });
 if (start.error || !start.device_code) {
   console.error(start.error ?? 'device authorization failed');
@@ -79,13 +150,15 @@ if (start.error || !start.device_code) {
 }
 console.log(`Visit ${start.verification_uri} and enter ${start.user_code}`);
 
+// 2. Poll /token until the user approves, declines, or the code expires
 let wait = start.interval ?? 5;
 const end = Date.now() + start.expires_in * 1000;
 while (Date.now() < end) {
   await new Promise((r) => setTimeout(r, wait * 1000));
   const t = await post('/token', {
     grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-    client_id: 'tv', device_code: start.device_code,
+    client_id: 'tv',
+    device_code: start.device_code,
   });
   if (t.access_token) { console.log('approved'); break; }
   if (t.error === 'slow_down') wait += 5;
@@ -93,29 +166,55 @@ while (Date.now() < end) {
 }
 ```
 
-## Security: break it
+</LabStep>
 
-### Exploit it: device code phishing (your own lab)
-1. As the attacker, start a flow with `node device.mjs` and copy the code.
-2. As the victim, in a separate browser profile, open the printed URL, enter the code, sign in as `alice` and approve.
-3. The attacker's terminal prints `approved`: it now holds a token for `alice`.
+## Hands-on: now let's break it (device code phishing)
 
-**Mitigate:** turn the grant off for every client that doesn't need it, keep code lifetimes short, warn users never to enter a code someone sent them, and alert on device sign-ins. To verify the first fix, disable **OAuth 2.0 Device Authorization Grant** on `tv` and rerun: no code is issued.
+Walk through the attack interactively side by side below — then flip **Device Grant OFF** to see the single cleanest mitigation block it at Step 1!
 
-**Device code phishing:** the attacker starts the flow, sends *their* code to the victim, and the victim approves it on the genuine login page. The attacker's device receives the tokens. MFA doesn't stop this, because the victim completes it. Reproduce it with two browser profiles and your own test user.
+<SecuritySandbox mode="device-phishing" />
 
-| Test | Expected |
-|---|---|
-| Approve a code started elsewhere | Consent screen clearly names the app |
-| Wrong client secret | Rejected |
-| Excess scope request | Rejected |
-| Expired device code | Rejected |
-| Secret in a mobile app or repo | None found |
+<LabStep
+  id="part10-break-local"
+  step={4}
+  title="Reproduce device code phishing across two browser profiles, then lock it down"
+  why="Actually watching the 'attacker' terminal print approved while the 'victim' signs in on the genuine Keycloak URL shows why MFA alone cannot save you from this attack."
+  expect="First run prints 'approved' in the attacker's terminal. After you disable OAuth 2.0 Device Authorization Grant on tv in Keycloak, rerunning node device.mjs immediately exits with an error and issues no code."
+>
 
-**Tools:** Burp Suite, Gitleaks, IdP sign-in logs.
+1. In your terminal (acting as the attacker), run `node device.mjs` and copy the printed `user_code`.
+2. In a separate browser profile (acting as the victim), open the printed URL, paste the code, sign in as `alice`, and click Approve — notice the attacker's terminal prints `approved`!
+3. Now apply the fix: in Keycloak, turn **OFF** **OAuth 2.0 Device Authorization Grant** on client `tv`, re-run `node device.mjs`, and verify it fails cleanly without issuing a code.
 
-**Checklist:** disable device flow where unneeded; short code lifetimes; restrict by device or network where possible; prefer workload federation or private key authentication over client secrets; alert on unusual device sign-ins. See RFC 8628.
+</LabStep>
 
----
+<SystemDesignCard
+  title="System design: Client Credentials vs. Device Flow"
+  statefulness="IdP tracks pending device codes; APIs verify stateless JWTs"
+  latency="Client Credentials: 1 token call/hour; Device Flow: polls every 5s during login"
+  bestFit="Non-AWS backend jobs (Client Creds) & TVs/IoT/headless CLIs (Device Flow)"
+  useWhen={[
+    "A backend service or cron job calls a non-AWS REST API with no user present — use Client Credentials (and prefer private_key_jwt / mTLS over static client secrets).",
+    "A genuinely browserless device (smart TV, console, headless CLI) needs a user to authorize it from a phone or laptop.",
+    "You want portable, standard OAuth scopes across cloud providers and third-party SaaS APIs.",
+  ]}
+  avoidWhen={[
+    "A desktop or mobile app HAS a system browser — always use Authorization Code + PKCE instead of Device Flow to eliminate device-code phishing.",
+    "You would embed a Client Credentials client_secret inside a mobile app, CLI binary, or browser SPA (public clients cannot keep secrets).",
+    "You leave Device Authorization Grant enabled globally on clients that don't need it.",
+  ]}
+  scalingNote="Cache Client Credentials access tokens in memory until ~60 seconds before expiry so high-throughput jobs don't DDoS your IdP's /token endpoint. For Device Flow, keep expires_in short (5–10 minutes) and alert on unexpected device enrollments."
+/>
 
-**Next:** [Part 11: API authorization](/tutorials/cloud-app-security/11-api-authorization)
+<SpotTheBug
+  question="Why doesn't enforcing passkeys or hardware security keys stop device code phishing?"
+  options={[
+    "Because passkeys don't work on Keycloak.",
+    "Because the victim IS authenticating on the real, legitimate IdP URL — the browser origin check passes, MFA succeeds, and the victim unknowingly approves the attacker's pending device_code.",
+    "Because device flow sends the victim's password in plaintext.",
+  ]}
+  correctIndex={1}
+  explanation="Passkeys stop fake websites, not social engineering on a real website. That's why organizations disable Device Authorization Grant by default on clients that don't need it, keep code lifetimes very short, and alert on unexpected device logins."
+/>
+
+**Why we aren't done yet:** Across ten sessions, we've proved *who* is calling — whether a human, a script, a microservice, or a device. Now comes the #1 vulnerability in the OWASP API Security Top 10: **a completely valid token does NOT mean the caller is allowed to read someone else's data.** Let's break API authorization next!

@@ -1,12 +1,12 @@
 ---
 title: 'mTLS and Workload Identity'
-series: Cloud App Security
+series: Authentication & Cloud Identity
 seriesSlug: cloud-app-security
 chapter: Software identity
 order: 8
 level: Advanced
-summary: 'Give services their own identity with mutual TLS.'
-date: '2027-02-22'
+summary: 'Eliminate shared secrets between services with mutual TLS: mint your own lab CA, authorize on SANs, and see what happens when verification gets turned off.'
+date: '2026-12-27'
 tier: free
 tags:
   - mtls
@@ -17,52 +17,114 @@ tags:
 draft: true
 ---
 
-## Background: how we got here
+In Session 7, HMAC signing stopped tampering and replay — yet both client and server still had to share the exact same secret key. And earlier in corporate networks, teams often skipped service auth altogether and just trusted *"anything coming from inside our VPC subnet."*
 
-**What came before:** API keys and HMAC rely on shared secrets and, earlier, on trusting the network.
+<EvolutionBridge
+  previous="Shared API secrets & trusted networks"
+  current="Mutual TLS (mTLS)"
+  next="AWS IAM & OIDC Federation"
+  securityGap="A leaked shared secret works from anywhere on earth, a breached server secret store lets attackers impersonate every client, and trusting a flat internal network means one compromised pod can pivot freely to every internal database and API."
+  devReality="Rotating shared secrets across dozens of microservices without downtime requires awkward dual-key rollouts and secret sync scripts on both the caller and receiver."
+  whatChanges="With mutual TLS, BOTH the server and the client hold their own asymmetric private key and present a short-lived X.509 certificate signed by an internal Certificate Authority (CA). Neither side ever holds the other's secret."
+  stillOpen="mTLS proves *which service* is calling (e.g. orders-service), but it does not express fine-grained cloud permissions like 'may write to DynamoDB table X' — and running your own CA takes real operational work."
+/>
 
-**Why it wasn't enough:**
+<PlainEnglishExplainer
+  title="Explain it simply: regular TLS vs. mutual TLS (mTLS)"
+  analogy="Regular HTTPS (one-way TLS) is like walking into a bank: the building and teller show you official credentials so you know it's really your bank, but anyone can walk through the front door. Mutual TLS is like entering a secure vault where BOTH sides inspect each other's government-issued ID badges before saying a single word — and then the guard checks the name on your badge to make sure you belong in THAT specific vault."
+  takeaway="mTLS verifies both server and client certificates during the TLS handshake — and your app must still authorize *which* service identity is on the certificate."
+/>
 
-- A copied secret works from anywhere.
-- A breached server-side store lets an attacker impersonate clients.
-- Network location proves very little.
-
-**What this adds:** **mutual TLS**: each side holds its own private key and presents a certificate. Workload identity systems issue and rotate them automatically.
-
-**What it leaves open:** it identifies a service but doesn't say which cloud resources it may use, and running a certificate authority takes work.
-
-```mermaid
-flowchart TD
-    N0["API keys and HMAC"] --> N1["mTLS"] --> N2["Cloud IAM"]
-    style N1 stroke-width:4px
-```
-
-## The basics
+## Inside a mutual TLS handshake (diagram + walkthrough)
 
 ```mermaid
 sequenceDiagram
-    participant C as Client service
-    participant S as Server
-    S->>C: Server certificate
-    C->>S: Client certificate + proof of private key
-    S->>S: Verify CA chain, then authorize the identity
+    participant C as Client Service (client.key + client.crt)
+    participant S as Server (server.key + server.crt)
+    S-->>C: 1. Server certificate + CertificateRequest
+    C->>C: 2. Verify server.crt against ca.crt
+    C->>S: 3. client.crt + CertificateVerify (proves client.key)
+    S->>S: 4. Verify client.crt against ca.crt (rejectUnauthorized: true)
+    S->>S: 5. Authorize SAN == DNS:orders-service (403 otherwise)
+    S-->>C: 6. Encrypted HTTP response
 ```
 
-## Developer: build it
+Click through the 4 steps below to see what happens before a single HTTP byte is even sent:
+
+<FlowExplorer
+  title="Inside a mutual TLS connection"
+  steps={[
+    {
+      title: 'Server proves its identity',
+      from: 'Server',
+      to: 'Client Service',
+      payload: 'ServerHello + server.crt (SAN=DNS:localhost, EKU=serverAuth) + CertificateRequest',
+      detail: 'Just like normal HTTPS, the server presents its certificate signed by Lab CA — plus sends a CertificateRequest asking the client to prove who it is too.',
+    },
+    {
+      title: 'Client proves its identity',
+      from: 'Client Service',
+      to: 'Server',
+      payload: 'client.crt (SAN=DNS:orders-service, EKU=clientAuth) + CertificateVerify (signed with client.key)',
+      detail: 'The client sends its certificate AND proves it holds the matching private key by signing the handshake transcript. A stolen public .crt file alone is useless without client.key.',
+    },
+    {
+      title: 'Server verifies the CA chain',
+      from: 'Server',
+      to: 'TLS stack (rejectUnauthorized: true)',
+      payload: 'Check: signed by ca.crt, not expired, CA has basicConstraints=CA:TRUE & keyCertSign',
+      detail: 'OpenSSL verifies the cryptographic chain back to your trusted CA before handing the socket to your Node.js handler.',
+      attackNote: 'Setting rejectUnauthorized: false "just to fix a cert error" completely disables this check — allowing any self-signed forged certificate straight through!',
+    },
+    {
+      title: 'App authorizes the SAN identity',
+      from: 'Server (mtls.mjs)',
+      to: 'Client Service',
+      payload: 'cert.subjectaltname includes "DNS:orders-service" → 200 OK  |  other valid service → 403',
+      detail: 'Being signed by your CA only means "this is one of our company’s services." Checking the Subject Alternative Name (DNS or SPIFFE URI, never deprecated CN) ensures billing-service cannot impersonate orders-service.',
+    },
+  ]}
+/>
+
+## Hands-on: let's mint our own lab CA and mTLS server
+
+AWS Private CA is a paid service, so we will build a clean, realistic PKI completely free with OpenSSL and Node.js.
+
+<LabStep
+  id="part8-certs"
+  step={1}
+  title="Create a Lab CA, a server cert, and a client cert with proper X.509 extensions"
+  why="Notice two details many quick tutorials get wrong: we explicitly give ca.crt basicConstraints=critical,CA:TRUE and keyUsage=keyCertSign,cRLSign (required by strict OpenSSL 3 verifiers), and we stamp proper Subject Alternative Names (SANs) plus Extended Key Usage (serverAuth vs clientAuth) on each leaf cert."
+  expect="OpenSSL generates ca.crt, server.crt, and client.crt cleanly with zero errors."
+>
+
 ```bash
-# Lab CA, server and client certificates
+# 1. Mint our Lab Certificate Authority (CA)
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout ca.key -out ca.crt -subj "/CN=Lab CA" \
   -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
+
+# 2. Helper function to issue leaf certificates with SAN + Extended Key Usage
 issue() {
   openssl req -newkey rsa:2048 -nodes -keyout $1.key -out $1.csr -subj "/CN=$2"
   printf "subjectAltName=DNS:$2\nextendedKeyUsage=$3" > $1.ext
   openssl x509 -req -in $1.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 7 -extfile $1.ext -out $1.crt
 }
+
 issue server localhost serverAuth
 issue client orders-service clientAuth
 ```
 
-`mtls.mjs`:
+</LabStep>
+
+<LabStep
+  id="part8-server"
+  step={2}
+  title="Write mtls.mjs and test with vs. without a client certificate"
+  why="requestCert: true asks for a client cert, rejectUnauthorized: true kills the TLS handshake if it isn't signed by ca.crt, and our handler inspects subjectaltname (not deprecated subject.CN) to authorize orders-service."
+  expect="The first curl (with client.crt + client.key) prints 'hello orders-service'. The second curl (without a client cert) fails during the TLS handshake."
+>
+
+Save `mtls.mjs`:
 
 ```js
 import https from 'node:https';
@@ -70,8 +132,12 @@ import fs from 'node:fs';
 
 const read = (f) => fs.readFileSync(f);
 https.createServer({
-  key: read('server.key'), cert: read('server.crt'), ca: read('ca.crt'),
-  requestCert: true, rejectUnauthorized: true, minVersion: 'TLSv1.2',
+  key: read('server.key'),
+  cert: read('server.crt'),
+  ca: read('ca.crt'),          // Only trust client certs signed by our Lab CA
+  requestCert: true,           // Demand a client certificate
+  rejectUnauthorized: true,    // Fail closed during TLS handshake if untrusted
+  minVersion: 'TLSv1.2',
 }, (req, res) => {
   // Authorize on SAN (DNS or SPIFFE URI), not deprecated subject.CN
   const sans = (req.socket.getPeerCertificate().subjectaltname ?? '').split(', ');
@@ -80,24 +146,35 @@ https.createServer({
 }).listen(4443, '127.0.0.1');
 ```
 
+Test it:
+
 ```bash
 node mtls.mjs &
+sleep 0.5
 curl --cacert ca.crt --cert client.crt --key client.key https://localhost:4443
 curl --cacert ca.crt https://localhost:4443   # fails: no client certificate
 ```
 
-**Cloud:** prefer IAM roles for AWS workloads; IAM Roles Anywhere lets outside workloads use X.509 certificates to get temporary credentials. AWS Private CA is a paid service, so this lab uses OpenSSL.
+</LabStep>
 
-## Security: break it
+*(Cloud note: for workloads running inside AWS, prefer IAM roles over running your own CA; if you have outside workloads with X.509 certs, **IAM Roles Anywhere** exchanges those certs for temporary AWS credentials.)*
 
-### Exploit it: verification turned off (local)
-In a copy of `mtls.mjs`, make one change that is common when "fixing" certificate errors:
+## Hands-on: now let's break it (`rejectUnauthorized: false` & missing SAN checks)
 
-```text
-rejectUnauthorized: true   ->   rejectUnauthorized: false
-```
+Play with our interactive mTLS simulator below first — pick the **Forged self-signed cert** or **`billing-service`**, and toggle both controls to watch what breaks!
 
-Restart it, then forge a certificate that only *claims* to be the orders service:
+<SecuritySandbox mode="mtls-handshake" />
+
+<LabStep
+  id="part8-break-local"
+  step={3}
+  title="Forge a self-signed certificate and test against rejectUnauthorized: false"
+  why="Turning off certificate verification to 'unblock a TLS error' is one of the most common production bugs in Node and Python. Here we prove that an attacker can mint a self-signed cert claiming DNS:orders-service in one command and walk right in."
+  expect="With rejectUnauthorized: false, curl prints 'hello orders-service' using evil.crt! Restoring rejectUnauthorized: true makes curl fail in the TLS handshake."
+>
+
+1. In a temporary copy of `mtls.mjs`, flip `rejectUnauthorized: true` to `rejectUnauthorized: false` and restart it.
+2. Forge a self-signed cert that *claims* to be `orders-service` and call the server:
 
 ```bash
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout evil.key -out evil.crt \
@@ -105,21 +182,37 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout evil.key -out evil.crt
 curl --cacert ca.crt --cert evil.crt --key evil.key https://localhost:4443
 ```
 
-It prints `hello orders-service`.
+3. Flip `rejectUnauthorized: true` back on and confirm the forged cert is rejected during the handshake.
 
-**Mitigate:** restore `rejectUnauthorized: true` (or check `req.socket.authorized` before reading any name). The same request now fails in the handshake.
+</LabStep>
 
-| Test | Expected |
-|---|---|
-| No certificate, self-signed, or expired | Handshake fails |
-| Valid certificate for another service | 403 |
-| Bypass the proxy and spoof a client-cert header | Rejected; backend only trusts the proxy |
-| Stolen private key | Short lifetime and revocation limit damage |
+<SystemDesignCard
+  title="System design: when mTLS is worth the PKI overhead"
+  statefulness="Stateless per connection (CA trust bundle cached)"
+  latency="One TLS handshake; zero per-request auth lookups"
+  bestFit="Zero-trust service meshes, B2B fintech APIs, hybrid workloads"
+  useWhen={[
+    "You run Kubernetes / a service mesh (Istio, Linkerd, SPIFFE/SPIRE) that automates short-lived cert issuance and rotation for you.",
+    "High-assurance B2B APIs (Open Banking, payments) require certificate-bound OAuth tokens (RFC 8705) so stolen tokens can't be replayed.",
+    "On-prem workloads outside AWS need temporary AWS credentials via IAM Roles Anywhere.",
+  ]}
+  avoidWhen={[
+    "A small team would have to manually issue and rotate OpenSSL certs — expired certs will cause painful production outages.",
+    "Workloads already live inside AWS and just call AWS APIs (IAM roles are free and zero-ops).",
+    "You terminate TLS at an L7 load balancer without stripping/re-authenticating client-cert headers from untrusted callers.",
+  ]}
+  scalingNote="Terminate mTLS either directly at the service or via a trusted sidecar proxy (Envoy), keep leaf cert lifetimes short (hours to days) so revocation is less painful, and always authorize on SAN / SPIFFE URI rather than just 'signed by our CA'."
+/>
 
-**Tools:** `openssl s_client`, testssl.sh, Wireshark.
+<SpotTheBug
+  question="Your mTLS server has requestCert: true and rejectUnauthorized: true, and it trusts your company's internal CA. Is checking req.socket.authorized enough to protect your payments endpoint?"
+  options={[
+    "Yes — only services inside your company can get a cert from your internal CA.",
+    "No — req.socket.authorized only proves the cert was signed by your CA, NOT which service it belongs to. Any other internal service (like a low-trust marketing worker) could call payments unless you also authorize the specific SAN identity.",
+    "Yes, as long as TLSv1.3 is enabled.",
+  ]}
+  correctIndex={1}
+  explanation="Authentication ('signed by our CA') is not authorization ('this specific service may call payments'). Always check the peer's SAN (DNS or SPIFFE ID) against an explicit allow-list."
+/>
 
-**Checklist:** protect the CA key; rotate automatically; check identity, not just "signed by our CA"; never disable verification. For OAuth, RFC 8705 binds tokens to the client certificate.
-
----
-
-**Next:** [Part 9: AWS IAM](/tutorials/cloud-app-security/09-aws-iam)
+**Why we aren't done yet:** Running a CA and rotating certs across cloud workloads is heavy lifting, and certificates still don't tell AWS which S3 bucket or DynamoDB table a Lambda is allowed to touch. Next session: **AWS IAM & keyless OIDC CI/CD**!

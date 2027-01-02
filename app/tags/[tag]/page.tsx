@@ -1,8 +1,8 @@
 import { slug } from 'github-slugger'
-import { sortPosts } from 'pliny/utils/contentlayer'
+import { dateSortDesc } from 'pliny/utils/contentlayer'
 import siteMetadata from '@/data/siteMetadata'
 import ListLayout from '@/layouts/ListLayoutWithTags'
-import { allBlogs } from 'contentlayer/generated'
+import { allBlogs, allTutorials } from 'contentlayer/generated'
 import { visibleCoreContent } from 'app/content'
 import tagData from 'app/tag-data.json'
 import { genPageMetadata } from 'app/seo'
@@ -39,8 +39,14 @@ export default async function TagPage(props: { params: Promise<{ tag: string }> 
   const params = await props.params
   const tag = decodeURI(params.tag)
   const title = tag[0].toUpperCase() + tag.split(' ').join('-').slice(1)
-  const filteredPosts = visibleCoreContent(
-    sortPosts(allBlogs.filter((post) => post.tags && post.tags.map((t) => slug(t)).includes(tag)))
+  const matchingBlogs = visibleCoreContent(
+    allBlogs.filter((post) => post.tags && post.tags.map((t) => slug(t)).includes(tag))
+  )
+  const matchingTutorials = visibleCoreContent(
+    allTutorials.filter((tut) => tut.tags && tut.tags.map((t) => slug(t)).includes(tag))
+  )
+  const filteredPosts = [...matchingBlogs, ...matchingTutorials].sort((a, b) =>
+    dateSortDesc(a.date, b.date)
   )
   const totalPages = Math.ceil(filteredPosts.length / POSTS_PER_PAGE)
   const initialDisplayPosts = filteredPosts.slice(0, POSTS_PER_PAGE)

@@ -4,11 +4,14 @@ import { usePathname } from 'next/navigation'
 import { slug } from 'github-slugger'
 import { formatDate } from 'pliny/utils/formatDate'
 import { CoreContent } from 'pliny/utils/contentlayer'
-import type { Blog } from 'contentlayer/generated'
+import type { Blog, Tutorial } from 'contentlayer/generated'
 import Link from '@/components/Link'
 import Tag from '@/components/Tag'
+import { DifficultyBadge } from '@/components/DifficultyBadge'
 import siteMetadata from '@/data/siteMetadata'
 import tagData from 'app/tag-data.json'
+
+type TaggedItem = CoreContent<Blog> | CoreContent<Tutorial>
 
 interface PaginationProps {
   totalPages: number
@@ -16,9 +19,9 @@ interface PaginationProps {
 }
 
 interface ListLayoutProps {
-  posts: CoreContent<Blog>[]
+  posts: TaggedItem[]
   title: string
-  initialDisplayPosts?: CoreContent<Blog>[]
+  initialDisplayPosts?: TaggedItem[]
   pagination?: PaginationProps
 }
 
@@ -101,7 +104,7 @@ export default function ListLayoutWithTags({
             <p className="text-base text-gray-600 dark:text-gray-400">
               {isBlogIndex
                 ? 'Security engineering notes, HackTheBox walkthroughs, and CTF writeups.'
-                : `${posts.length} ${posts.length === 1 ? 'post' : 'posts'} filed under #${activeTagSlug || slug(title)}.`}
+                : `${posts.length} ${posts.length === 1 ? 'article' : 'articles'} filed under #${activeTagSlug || slug(title)}.`}
             </p>
           </div>
           <Link
@@ -154,7 +157,8 @@ export default function ListLayoutWithTags({
           <li className="py-10 text-sm text-gray-500 dark:text-gray-400">No posts found.</li>
         )}
         {displayPosts.map((post) => {
-          const { path, date, title: postTitle, summary, tags, readingTime } = post
+          const { path, date, title: postTitle, summary, tags, readingTime, draft } = post
+          const tutorialLevel = 'level' in post ? post.level : undefined
           return (
             <li key={path} className="py-8 first:pt-2">
               <article className="max-w-3xl space-y-3">
@@ -167,6 +171,12 @@ export default function ListLayoutWithTags({
                       <span aria-hidden="true">&middot;</span>
                       <span>{readingTime.text}</span>
                     </>
+                  )}
+                  {tutorialLevel && <DifficultyBadge level={tutorialLevel} size="xs" />}
+                  {draft && (
+                    <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800 uppercase dark:bg-amber-950/80 dark:text-amber-300">
+                      Draft
+                    </span>
                   )}
                 </div>
 

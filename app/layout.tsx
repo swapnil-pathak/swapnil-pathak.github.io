@@ -11,6 +11,7 @@ import Footer from '@/components/Footer'
 import siteMetadata from '@/data/siteMetadata'
 import { ThemeProviders } from './theme-providers'
 import { Metadata } from 'next'
+import { showDrafts } from './content'
 
 const inter = Inter({
   subsets: ['latin'],
@@ -33,8 +34,10 @@ const jetbrains_mono = JetBrains_Mono({
 export const metadata: Metadata = {
   metadataBase: new URL(siteMetadata.siteUrl),
   title: {
-    default: siteMetadata.title,
-    template: `%s | ${siteMetadata.title}`,
+    default: showDrafts ? `[Draft Preview] ${siteMetadata.title}` : siteMetadata.title,
+    template: showDrafts
+      ? `%s | [Draft Preview] ${siteMetadata.title}`
+      : `%s | ${siteMetadata.title}`,
   },
   description: siteMetadata.description,
   openGraph: {
@@ -52,17 +55,26 @@ export const metadata: Metadata = {
       'application/rss+xml': `${siteMetadata.siteUrl}/feed.xml`,
     },
   },
-  robots: {
-    index: true,
-    follow: true,
-    googleBot: {
-      index: true,
-      follow: true,
-      'max-video-preview': -1,
-      'max-image-preview': 'large',
-      'max-snippet': -1,
-    },
-  },
+  robots: showDrafts
+    ? {
+        index: false,
+        follow: false,
+        googleBot: {
+          index: false,
+          follow: false,
+        },
+      }
+    : {
+        index: true,
+        follow: true,
+        googleBot: {
+          index: true,
+          follow: true,
+          'max-video-preview': -1,
+          'max-image-preview': 'large',
+          'max-snippet': -1,
+        },
+      },
   twitter: {
     title: siteMetadata.title,
     card: 'summary_large_image',
@@ -108,6 +120,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <link rel="alternate" type="application/rss+xml" href={`${basePath}/feed.xml`} />
       <body className="bg-gray-50 pl-[calc(100vw-100%)] text-gray-900 antialiased dark:bg-gray-950 dark:text-gray-100">
         <ThemeProviders>
+          {showDrafts && (
+            <div className="border-b border-amber-300/60 bg-amber-50 px-4 py-1.5 text-center font-mono text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/60 dark:text-amber-200">
+              Private Draft Preview &middot; Unpublished drafts are visible here and excluded from
+              search indexing
+            </div>
+          )}
           <Analytics analyticsConfig={siteMetadata.analytics as AnalyticsConfig} />
           <SectionContainer>
             <SearchProvider searchConfig={siteMetadata.search as SearchConfig}>

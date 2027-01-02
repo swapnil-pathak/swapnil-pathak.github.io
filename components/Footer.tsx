@@ -22,7 +22,7 @@ export default function Footer() {
               Projects
             </Link>
             <Link href="/tutorials" className="hover:text-primary-600 dark:hover:text-primary-400">
-              Tutorials
+              Learn With Me
             </Link>
             <Link href="/blog" className="hover:text-primary-600 dark:hover:text-primary-400">
               Blog

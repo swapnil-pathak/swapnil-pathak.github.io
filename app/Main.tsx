@@ -1,6 +1,7 @@
 import Link from '@/components/Link'
 import Image from '@/components/Image'
 import Tag from '@/components/Tag'
+import { DifficultyBadge, getSeriesDifficulty } from '@/components/DifficultyBadge'
 import siteMetadata from '@/data/siteMetadata'
 import { formatDate } from 'pliny/utils/formatDate'
 import type { Project } from '@/data/projectsData'
@@ -11,8 +12,8 @@ const MAX_DISPLAY = 5
 interface SeriesSummary {
   series: string
   seriesSlug: string
-  level: string
-  lessonCount: number
+  seriesLevel: string
+  sessionCount: number
   firstSlug: string
   summary: string
 }
@@ -27,11 +28,12 @@ function groupTutorialSeries(tutorials: Tutorial[]): SeriesSummary[] {
   return Array.from(map.values()).map((items) => {
     const sorted = [...items].sort((a, b) => a.order - b.order)
     const first = sorted[0]
+    const nonIndexCount = sorted.filter((item) => item.order > 0).length
     return {
       series: first.series,
       seriesSlug: first.seriesSlug,
-      level: first.level || 'Intermediate',
-      lessonCount: sorted.length,
+      seriesLevel: getSeriesDifficulty(sorted),
+      sessionCount: nonIndexCount > 0 ? nonIndexCount : sorted.length,
       firstSlug: first.slug,
       summary: first.summary || '',
     }
@@ -50,6 +52,7 @@ export default function Home({
     title: string
     summary?: string
     tags: string[]
+    draft?: boolean
     readingTime?: { text: string }
   }>
   tutorials?: Tutorial[]
@@ -80,7 +83,7 @@ export default function Home({
               href="/tutorials"
               className="inline-flex items-center rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-medium text-gray-800 transition-colors hover:border-gray-400 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:border-gray-600 dark:hover:bg-gray-800"
             >
-              Browse Tutorials
+              Learn With Me
             </Link>
             <Link
               href="/blog"
@@ -178,23 +181,24 @@ export default function Home({
         </section>
       )}
 
-      {/* Tutorial Tracks */}
+      {/* Learn With Me Series */}
       {seriesList.length > 0 && (
         <section className="space-y-6">
           <div className="flex items-baseline justify-between">
             <div>
               <h2 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-gray-100">
-                Tutorials &amp; Guides
+                Learn With Me
               </h2>
               <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
-                Structured multi-part walkthroughs and hands-on security series.
+                Interactive, hands-on security engineering series built, broken, and hardened step
+                by step.
               </p>
             </div>
             <Link
               href="/tutorials"
               className="text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 text-sm font-medium"
             >
-              All tutorials &rarr;
+              All series &rarr;
             </Link>
           </div>
           <div className="grid gap-5 md:grid-cols-2">
@@ -204,11 +208,11 @@ export default function Home({
                 href={`/tutorials/${track.firstSlug}`}
                 className="group hover:border-primary-500/60 dark:hover:border-primary-400/60 flex flex-col justify-between rounded-xl border border-gray-200 bg-white p-6 transition-colors dark:border-gray-800 dark:bg-gray-900/60"
               >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between font-mono text-xs text-gray-500 dark:text-gray-400">
-                    <span>{track.level}</span>
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-gray-500 dark:text-gray-400">
+                    <DifficultyBadge level={track.seriesLevel} prefix="Series" size="xs" />
                     <span>
-                      {track.lessonCount} {track.lessonCount === 1 ? 'lesson' : 'lessons'}
+                      {track.sessionCount} {track.sessionCount === 1 ? 'session' : 'sessions'}
                     </span>
                   </div>
                   <h3 className="group-hover:text-primary-600 dark:group-hover:text-primary-400 text-xl font-bold text-gray-900 transition-colors dark:text-gray-100">
@@ -219,7 +223,7 @@ export default function Home({
                   </p>
                 </div>
                 <span className="text-primary-600 dark:text-primary-400 mt-4 inline-flex items-center text-sm font-medium">
-                  Start reading &rarr;
+                  Start together &rarr;
                 </span>
               </Link>
             ))}
@@ -248,7 +252,7 @@ export default function Home({
         <ul className="divide-y divide-gray-200 dark:divide-gray-800">
           {!posts.length && <li className="py-6 text-gray-500">No posts found.</li>}
           {posts.slice(0, MAX_DISPLAY).map((post) => {
-            const { slug, date, title, summary, tags, readingTime } = post
+            const { slug, date, title, summary, tags, draft, readingTime } = post
             return (
               <li key={slug} className="py-7">
                 <article className="space-y-2 xl:grid xl:grid-cols-4 xl:items-baseline xl:space-y-0">
@@ -265,14 +269,21 @@ export default function Home({
                   </dl>
                   <div className="space-y-3 xl:col-span-3">
                     <div>
-                      <h3 className="text-xl leading-7 font-bold tracking-tight">
-                        <Link
-                          href={`/blog/${slug}`}
-                          className="hover:text-primary-600 dark:hover:text-primary-400 text-gray-900 transition-colors dark:text-gray-100"
-                        >
-                          {title}
-                        </Link>
-                      </h3>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-xl leading-7 font-bold tracking-tight">
+                          <Link
+                            href={`/blog/${slug}`}
+                            className="hover:text-primary-600 dark:hover:text-primary-400 text-gray-900 transition-colors dark:text-gray-100"
+                          >
+                            {title}
+                          </Link>
+                        </h3>
+                        {draft && (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800 uppercase dark:bg-amber-950/80 dark:text-amber-300">
+                            Draft
+                          </span>
+                        )}
+                      </div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {tags.map((tag) => (
                           <Tag key={tag} text={tag} />

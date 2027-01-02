@@ -95,9 +95,9 @@ const projectsData: Project[] = [
     repo: 'https://github.com/swapnil-pathak/cache-calculator',
   },
   {
-    title: 'linpaws.net — Portfolio, Tutorials & Blog',
+    title: 'linpaws.net — Portfolio, Learn With Me & Blog',
     description:
-      'This personal site built with Next.js App Router, Tailwind CSS v4, and MDX—featuring Markdown-driven work history, structured tutorial tracks, and HackTheBox writeups.',
+      'This personal site built with Next.js App Router, Tailwind CSS v4, and MDX—featuring Markdown-driven work history, interactive Learn With Me security tracks, and HackTheBox writeups.',
     category: 'Web',
     tags: ['Next.js', 'TypeScript', 'Tailwind CSS', 'MDX'],
     href: 'https://linpaws.net',

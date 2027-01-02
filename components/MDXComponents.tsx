@@ -5,6 +5,15 @@ import type { MDXComponents } from 'mdx/types'
 import Image from './Image'
 import CustomLink from './Link'
 import TableWrapper from './TableWrapper'
+import {
+  EvolutionBridge,
+  PlainEnglishExplainer,
+  FlowExplorer,
+  SystemDesignCard,
+  LabStep,
+  SpotTheBug,
+} from './learn/LearnWidgets'
+import { SecuritySandbox } from './learn/SecuritySandbox'
 
 export const components: MDXComponents = {
   Image,
@@ -13,4 +22,11 @@ export const components: MDXComponents = {
   pre: CodeBlock,
   table: TableWrapper,
   BlogNewsletterForm,
+  EvolutionBridge,
+  PlainEnglishExplainer,
+  FlowExplorer,
+  SystemDesignCard,
+  LabStep,
+  SpotTheBug,
+  SecuritySandbox,
 }

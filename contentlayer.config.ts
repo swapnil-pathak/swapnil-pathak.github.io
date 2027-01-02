@@ -60,11 +60,11 @@ const computedFields: ComputedFields = {
 }
 
 /**
- * Count the occurrences of all tags across published blog posts and tutorials
+ * Count the occurrences of all tags across visible blog posts and tutorials
  */
-async function createTagCount(allBlogs) {
+async function createTagCount(allBlogs, allTutorials: Array<Record<string, unknown>> = []) {
   const tagCount: Record<string, number> = {}
-  allBlogs.forEach((file) => {
+  ;[...allBlogs, ...allTutorials].forEach((file) => {
     if (file.tags && isVisible(file)) {
       file.tags.forEach((tag) => {
         const formattedTag = slug(tag)
@@ -148,6 +148,7 @@ export const Tutorial = defineDocumentType(() => ({
     date: { type: 'date', required: true },
     lastmod: { type: 'date' },
     level: { type: 'string', default: 'Intermediate' },
+    seriesLevel: { type: 'string' },
     tier: { type: 'string', default: 'free' }, // Phase 2 ready: 'free' | 'pro'
     tags: { type: 'list', of: { type: 'string' }, default: [] },
     summary: { type: 'string' },
@@ -229,7 +230,7 @@ export default makeSource({
   },
   onSuccess: async (importData) => {
     const { allBlogs, allTutorials } = await importData()
-    await createTagCount(allBlogs)
+    await createTagCount(allBlogs, allTutorials)
     createSearchIndex(allBlogs, allTutorials)
   },
 })
